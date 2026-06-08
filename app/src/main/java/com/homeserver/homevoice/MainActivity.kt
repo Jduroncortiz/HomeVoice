@@ -147,6 +147,14 @@ fun HomeVoiceScreen() {
         mutableStateOf(HomeVoiceConfig.getSpeechLanguageTag(context))
     }
 
+    var wakeSensitivity by remember {
+        mutableStateOf(HomeVoiceConfig.getWakeSensitivity(context))
+    }
+
+    var allowWakeWithCommand by remember {
+        mutableStateOf(HomeVoiceConfig.getAllowWakeWithCommand(context))
+    }
+
     var wakePhrases by remember {
         mutableStateOf(HomeVoiceConfig.getWakePhrasesText(context))
     }
@@ -235,6 +243,8 @@ fun HomeVoiceScreen() {
         HomeVoiceConfig.saveTtsVoiceStyle(context, ttsVoiceStyle)
         HomeVoiceConfig.saveCommandRecognitionMode(context, commandRecognitionMode)
         HomeVoiceConfig.saveSpeechLanguageTag(context, speechLanguageTag)
+        HomeVoiceConfig.saveWakeSensitivity(context, wakeSensitivity)
+        HomeVoiceConfig.saveAllowWakeWithCommand(context, allowWakeWithCommand)
         HomeVoiceConfig.saveWakePhrases(context, wakePhrases)
         HomeVoiceConfig.saveExtraPhrases(context, extraPhrases)
         HomeVoiceConfig.saveFollowUpEndPhrases(context, followUpEndPhrases)
@@ -411,6 +421,8 @@ fun HomeVoiceScreen() {
                         ttsVoiceStyle = ttsVoiceStyle,
                         commandRecognitionMode = commandRecognitionMode,
                         speechLanguageTag = speechLanguageTag,
+                        wakeSensitivity = wakeSensitivity,
+                        allowWakeWithCommand = allowWakeWithCommand,
                         wakePhrases = wakePhrases,
                         extraPhrases = extraPhrases,
                         followUpEndPhrases = followUpEndPhrases,
@@ -418,6 +430,8 @@ fun HomeVoiceScreen() {
                         onTtsVoiceStyleChange = { ttsVoiceStyle = it },
                         onCommandRecognitionModeChange = { commandRecognitionMode = it },
                         onSpeechLanguageTagChange = { speechLanguageTag = it },
+                        onWakeSensitivityChange = { wakeSensitivity = it },
+                        onAllowWakeWithCommandChange = { allowWakeWithCommand = it },
                         onWakePhrasesChange = { wakePhrases = it },
                         onExtraPhrasesChange = { extraPhrases = it },
                         onFollowUpEndPhrasesChange = { followUpEndPhrases = it },
@@ -714,6 +728,8 @@ private fun VoicePage(
     ttsVoiceStyle: String,
     commandRecognitionMode: String,
     speechLanguageTag: String,
+    wakeSensitivity: String,
+    allowWakeWithCommand: Boolean,
     wakePhrases: String,
     extraPhrases: String,
     followUpEndPhrases: String,
@@ -721,6 +737,8 @@ private fun VoicePage(
     onTtsVoiceStyleChange: (String) -> Unit,
     onCommandRecognitionModeChange: (String) -> Unit,
     onSpeechLanguageTagChange: (String) -> Unit,
+    onWakeSensitivityChange: (String) -> Unit,
+    onAllowWakeWithCommandChange: (Boolean) -> Unit,
     onWakePhrasesChange: (String) -> Unit,
     onExtraPhrasesChange: (String) -> Unit,
     onFollowUpEndPhrasesChange: (String) -> Unit,
@@ -748,6 +766,67 @@ private fun VoicePage(
             Text(
                 text = "Si hay un manos libres Bluetooth conectado, HomeVoice usará su micrófono y altavoz. Si lo apagas o se desconecta, volverá automáticamente al micrófono y altavoz del Samsung.",
                 style = MaterialTheme.typography.bodyMedium
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(14.dp))
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("Activación / Wake word", style = MaterialTheme.typography.titleSmall)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Experimento 1: endurece Vosk como detector de activación. Esto no es todavía openWakeWord real, pero reduce falsos positivos con películas.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                VoiceStyleButton(
+                    label = "Flexible",
+                    selected = wakeSensitivity == HomeVoiceConfig.WAKE_SENSITIVITY_FLEXIBLE,
+                    onClick = { onWakeSensitivityChange(HomeVoiceConfig.WAKE_SENSITIVITY_FLEXIBLE) }
+                )
+                VoiceStyleButton(
+                    label = "Normal",
+                    selected = wakeSensitivity == HomeVoiceConfig.WAKE_SENSITIVITY_NORMAL,
+                    onClick = { onWakeSensitivityChange(HomeVoiceConfig.WAKE_SENSITIVITY_NORMAL) }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                VoiceStyleButton(
+                    label = "Estricto",
+                    selected = wakeSensitivity == HomeVoiceConfig.WAKE_SENSITIVITY_STRICT,
+                    onClick = { onWakeSensitivityChange(HomeVoiceConfig.WAKE_SENSITIVITY_STRICT) }
+                )
+                VoiceStyleButton(
+                    label = "Película",
+                    selected = wakeSensitivity == HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE,
+                    onClick = { onWakeSensitivityChange(HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE) }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SettingSwitchRow(
+                title = "Permitir wake + comando",
+                subtitle = if (allowWakeWithCommand) {
+                    "Más cómodo, pero aumenta falsos despertares con Vosk. No se aplica en Estricto/Película."
+                } else {
+                    "Más robusto: primero wake word, luego Dime, luego comando."
+                },
+                checked = allowWakeWithCommand,
+                onCheckedChange = onAllowWakeWithCommandChange
             )
         }
     }

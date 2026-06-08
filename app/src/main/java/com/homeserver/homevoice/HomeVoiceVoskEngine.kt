@@ -89,19 +89,11 @@ class HomeVoiceVoskEngine(
         bestCommandCandidate = ""
 
         val baseWakePhrases = buildWakeGrammarPhrases()
-        val extraWakePhrases = HomeVoiceConfig.getExtraPhrasesList(context).flatMap { phrase ->
-            val clean = normalize(phrase)
 
-            if (clean.isBlank()) {
-                emptyList()
-            } else if (startsWithWakePhrase(clean)) {
-                listOf(clean)
-            } else {
-                getWakePhrases().map { wake -> "$wake $clean" }
-            }
-        }
-
-        val wakeGrammar = toVoskGrammarJson(baseWakePhrases + extraWakePhrases)
+        val wakeGrammar = toVoskGrammarJson(
+            phrases = baseWakePhrases,
+            includeUnknown = false
+        )
 
         Log.d(TAG, "Starting wake listener")
         Log.d(TAG, "Wake grammar: $wakeGrammar")
@@ -135,7 +127,8 @@ class HomeVoiceVoskEngine(
         }
 
         val commandGrammar = toVoskGrammarJson(
-            baseCommandPhrases + extraCommandPhrases + followUpEndCommandPhrases
+            phrases = baseCommandPhrases + extraCommandPhrases + followUpEndCommandPhrases,
+            includeUnknown = true
         )
 
         Log.d(TAG, "Starting command listener")
@@ -347,25 +340,77 @@ class HomeVoiceVoskEngine(
     private fun handleWakeText(text: String) {
         val normalized = normalize(text)
         val wakePhrases = getWakePhrases().sortedByDescending { it.length }
+        val sensitivity = HomeVoiceConfig.getWakeSensitivity(context)
+        val allowWakeWithCommand =
+            HomeVoiceConfig.getAllowWakeWithCommand(context) &&
+                    sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_STRICT &&
+                    sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE
 
         for (wake in wakePhrases) {
-            val index = normalized.indexOf(wake)
-            if (index >= 0) {
-                val trailingCommand = normalized
-                    .substring(index + wake.length)
-                    .trim()
+            val trailingCommand = findWakeTrailingCommand(
+                recognizedText = normalized,
+                wakePhrase = wake,
+                sensitivity = sensitivity,
+                allowWakeWithCommand = allowWakeWithCommand
+            ) ?: continue
 
-                Log.d(TAG, "Wake detected: $wake, trailing=$trailingCommand")
+            Log.d(
+                TAG,
+                "Wake detected: $wake, sensitivity=$sensitivity, allowWakeWithCommand=$allowWakeWithCommand, trailing=$trailingCommand"
+            )
 
-                stopCurrentListening()
+            stopCurrentListening()
 
-                if (trailingCommand.isBlank()) {
-                    onWakeDetected(null)
+            if (trailingCommand.isBlank()) {
+                onWakeDetected(null)
+            } else {
+                onWakeDetected(polishCommand(trailingCommand))
+            }
+
+            return
+        }
+    }
+
+    private fun findWakeTrailingCommand(
+        recognizedText: String,
+        wakePhrase: String,
+        sensitivity: String,
+        allowWakeWithCommand: Boolean
+    ): String? {
+        val wakeWordCount = wakePhrase.split(Regex("\\s+")).count { it.isNotBlank() }
+
+        return when (sensitivity) {
+            HomeVoiceConfig.WAKE_SENSITIVITY_FLEXIBLE -> {
+                if (allowWakeWithCommand) {
+                    val index = recognizedText.indexOf(wakePhrase)
+                    if (index >= 0) {
+                        recognizedText.substring(index + wakePhrase.length).trim()
+                    } else {
+                        null
+                    }
+                } else if (recognizedText == wakePhrase) {
+                    ""
                 } else {
-                    onWakeDetected(polishCommand(trailingCommand))
+                    null
                 }
+            }
 
-                return
+            HomeVoiceConfig.WAKE_SENSITIVITY_NORMAL -> {
+                if (recognizedText == wakePhrase) {
+                    ""
+                } else if (allowWakeWithCommand && recognizedText.startsWith("$wakePhrase ")) {
+                    recognizedText.removePrefix(wakePhrase).trim()
+                } else {
+                    null
+                }
+            }
+
+            HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE -> {
+                if (wakeWordCount >= 3 && recognizedText == wakePhrase) "" else null
+            }
+
+            else -> {
+                if (recognizedText == wakePhrase) "" else null
             }
         }
     }
@@ -547,15 +592,37 @@ class HomeVoiceVoskEngine(
     }
 
     private fun getWakePhrases(): List<String> {
-        return HomeVoiceConfig.getWakePhrasesList(context)
+        val sensitivity = HomeVoiceConfig.getWakeSensitivity(context)
+
+        val configured = HomeVoiceConfig.getWakePhrasesList(context)
             .map { normalize(it) }
             .filter { it.isNotBlank() }
             .distinct()
             .ifEmpty { listOf("oye home voice", "casa escucha", "asistente casa") }
+
+        if (sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE) {
+            return configured
+        }
+
+        return configured
+            .filter { phrase ->
+                phrase.split(Regex("\\s+")).count { it.isNotBlank() } >= 3
+            }
+            .ifEmpty { listOf("oye home voice") }
     }
 
     private fun buildWakeGrammarPhrases(): List<String> {
         val wakePhrases = getWakePhrases()
+        val sensitivity = HomeVoiceConfig.getWakeSensitivity(context)
+        val allowWakeWithCommand =
+            HomeVoiceConfig.getAllowWakeWithCommand(context) &&
+                    sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_STRICT &&
+                    sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE
+
+        if (!allowWakeWithCommand) {
+            return wakePhrases
+        }
+
         val commonCommands = buildCommandGrammarPhrases()
             .filterNot { phrase ->
                 phrase == "pregunta" || phrase == "consulta" || phrase == "define" || phrase == "explica"
@@ -796,7 +863,10 @@ class HomeVoiceVoskEngine(
         )
     }
 
-    private fun toVoskGrammarJson(phrases: List<String>): String {
+    private fun toVoskGrammarJson(
+        phrases: List<String>,
+        includeUnknown: Boolean
+    ): String {
         val cleanPhrases = phrases
             .map { normalize(it) }
             .filter { it.isNotBlank() }
@@ -804,7 +874,9 @@ class HomeVoiceVoskEngine(
             .distinct()
             .toMutableList()
 
-        cleanPhrases.add("[unk]")
+        if (includeUnknown) {
+            cleanPhrases.add("[unk]")
+        }
 
         return cleanPhrases.joinToString(
             prefix = "[",

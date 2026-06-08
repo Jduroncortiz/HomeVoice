@@ -19,6 +19,11 @@ object HomeVoiceConfig {
     const val SPEECH_LANG_ES_CO = "es-CO"
     const val SPEECH_LANG_ES_AR = "es-AR"
 
+    const val WAKE_SENSITIVITY_FLEXIBLE = "flexible"
+    const val WAKE_SENSITIVITY_NORMAL = "normal"
+    const val WAKE_SENSITIVITY_STRICT = "strict"
+    const val WAKE_SENSITIVITY_MOVIE = "movie"
+
     private const val PREFS_NAME = "homevoice_config"
 
     private const val KEY_SERVER_URL = "server_url"
@@ -34,6 +39,8 @@ object HomeVoiceConfig {
     private const val KEY_TTS_VOICE_STYLE = "tts_voice_style"
     private const val KEY_COMMAND_RECOGNITION_MODE = "command_recognition_mode"
     private const val KEY_SPEECH_LANGUAGE_TAG = "speech_language_tag"
+    private const val KEY_WAKE_SENSITIVITY = "wake_sensitivity"
+    private const val KEY_ALLOW_WAKE_WITH_COMMAND = "allow_wake_with_command"
 
     private const val KEY_SERVICE_MODE = "service_mode"
     private const val KEY_NIGHT_CONFIG_URL = "night_config_url"
@@ -310,6 +317,34 @@ object HomeVoiceConfig {
             SPEECH_LANG_ES_AR -> SPEECH_LANG_ES_AR
             else -> SPEECH_LANG_ES_ES
         }
+    }
+
+    fun saveWakeSensitivity(context: Context, value: String) {
+        val clean = when (value) {
+            WAKE_SENSITIVITY_FLEXIBLE -> WAKE_SENSITIVITY_FLEXIBLE
+            WAKE_SENSITIVITY_NORMAL -> WAKE_SENSITIVITY_NORMAL
+            WAKE_SENSITIVITY_MOVIE -> WAKE_SENSITIVITY_MOVIE
+            else -> WAKE_SENSITIVITY_STRICT
+        }
+        prefs(context).edit().putString(KEY_WAKE_SENSITIVITY, clean).apply()
+    }
+
+    fun getWakeSensitivity(context: Context): String {
+        val saved = prefs(context).getString(KEY_WAKE_SENSITIVITY, WAKE_SENSITIVITY_STRICT)
+        return when (saved) {
+            WAKE_SENSITIVITY_FLEXIBLE -> WAKE_SENSITIVITY_FLEXIBLE
+            WAKE_SENSITIVITY_NORMAL -> WAKE_SENSITIVITY_NORMAL
+            WAKE_SENSITIVITY_MOVIE -> WAKE_SENSITIVITY_MOVIE
+            else -> WAKE_SENSITIVITY_STRICT
+        }
+    }
+
+    fun saveAllowWakeWithCommand(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ALLOW_WAKE_WITH_COMMAND, value).apply()
+    }
+
+    fun getAllowWakeWithCommand(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_ALLOW_WAKE_WITH_COMMAND, false)
     }
 
     fun savePhoneDimeListenDelayMs(context: Context, value: Int) {
