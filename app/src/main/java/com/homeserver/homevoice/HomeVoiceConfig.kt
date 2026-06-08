@@ -24,6 +24,10 @@ object HomeVoiceConfig {
     const val WAKE_SENSITIVITY_STRICT = "strict"
     const val WAKE_SENSITIVITY_MOVIE = "movie"
 
+    const val AMBIENT_PROFILE_QUIET = "quiet"
+    const val AMBIENT_PROFILE_NOISY = "noisy"
+    const val AMBIENT_PROFILE_VERY_NOISY = "very_noisy"
+
     private const val PREFS_NAME = "homevoice_config"
 
     private const val KEY_SERVER_URL = "server_url"
@@ -42,6 +46,10 @@ object HomeVoiceConfig {
     private const val KEY_SPEECH_LANGUAGE_TAG = "speech_language_tag"
     private const val KEY_WAKE_SENSITIVITY = "wake_sensitivity"
     private const val KEY_ALLOW_WAKE_WITH_COMMAND = "allow_wake_with_command"
+    private const val KEY_ADAPTIVE_WAKE_ENABLED = "adaptive_wake_enabled"
+    private const val KEY_AMBIENT_NOISY_DBFS = "ambient_noisy_dbfs"
+    private const val KEY_AMBIENT_VERY_NOISY_DBFS = "ambient_very_noisy_dbfs"
+    private const val KEY_AMBIENT_SAMPLE_INTERVAL_SECONDS = "ambient_sample_interval_seconds"
 
     private const val KEY_SERVICE_MODE = "service_mode"
     private const val KEY_NIGHT_CONFIG_URL = "night_config_url"
@@ -373,6 +381,38 @@ object HomeVoiceConfig {
 
     fun getAllowWakeWithCommand(context: Context): Boolean {
         return prefs(context).getBoolean(KEY_ALLOW_WAKE_WITH_COMMAND, false)
+    }
+
+    fun saveAdaptiveWakeEnabled(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ADAPTIVE_WAKE_ENABLED, value).apply()
+    }
+
+    fun getAdaptiveWakeEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_ADAPTIVE_WAKE_ENABLED, true)
+    }
+
+    fun saveAmbientNoisyDbfs(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_AMBIENT_NOISY_DBFS, value.coerceIn(-70, -15)).apply()
+    }
+
+    fun getAmbientNoisyDbfs(context: Context): Int {
+        return prefs(context).getInt(KEY_AMBIENT_NOISY_DBFS, -44).coerceIn(-70, -15)
+    }
+
+    fun saveAmbientVeryNoisyDbfs(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_AMBIENT_VERY_NOISY_DBFS, value.coerceIn(-70, -15)).apply()
+    }
+
+    fun getAmbientVeryNoisyDbfs(context: Context): Int {
+        return prefs(context).getInt(KEY_AMBIENT_VERY_NOISY_DBFS, -32).coerceIn(-70, -15)
+    }
+
+    fun saveAmbientSampleIntervalSeconds(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_AMBIENT_SAMPLE_INTERVAL_SECONDS, value.coerceIn(3, 120)).apply()
+    }
+
+    fun getAmbientSampleIntervalSeconds(context: Context): Int {
+        return prefs(context).getInt(KEY_AMBIENT_SAMPLE_INTERVAL_SECONDS, 12).coerceIn(3, 120)
     }
 
     fun savePhoneDimeListenDelayMs(context: Context, value: Int) {

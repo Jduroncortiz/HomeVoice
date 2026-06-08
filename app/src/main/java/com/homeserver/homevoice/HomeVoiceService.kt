@@ -35,12 +35,16 @@ class HomeVoiceService : Service() {
     private var speaker: HomeVoiceSpeaker? = null
     private var voskEngine: HomeVoiceVoskEngine? = null
     private var speechRecognizer: HomeVoiceSpeechRecognizer? = null
+    private var ambientMonitor: HomeVoiceAmbientMonitor? = null
     private var audioRouter: HomeVoiceAudioRouter? = null
 
     private var useBluetoothAudio = false
     private var serviceMode = HomeVoiceConfig.SERVICE_MODE_MANUAL
     private var voiceActive = false
     private var nightStatus = "Manual"
+    private var ambientProfile = HomeVoiceConfig.AMBIENT_PROFILE_QUIET
+    private var ambientDbfs = -90.0
+    private var inInteractiveSession = false
 
     private var autoCheckRunnable: Runnable? = null
     private var audioRouteCheckRunnable: Runnable? = null
@@ -119,6 +123,22 @@ class HomeVoiceService : Service() {
         audioRouter = HomeVoiceAudioRouter(this)
         speaker = HomeVoiceSpeaker(this)
 
+        ambientMonitor = HomeVoiceAmbientMonitor(
+            context = applicationContext,
+            onAmbientChanged = { profile, dbfs ->
+                mainHandler.post {
+                    handleAmbientProfileChanged(profile, dbfs)
+                }
+            },
+            onAmbientSample = { profile, dbfs ->
+                mainHandler.post {
+                    ambientProfile = profile
+                    ambientDbfs = dbfs
+                    updateNotification()
+                }
+            }
+        )
+
         speechRecognizer = HomeVoiceSpeechRecognizer(
             context = applicationContext,
             onStatus = { message ->
@@ -151,6 +171,7 @@ class HomeVoiceService : Service() {
             },
             onWakeDetected = { trailingCommand ->
                 mainHandler.post {
+                    inInteractiveSession = true
                     cancelFollowUpWindow()
                     retryCount = 0
                     waitingForGeminiQuestion = false
@@ -190,6 +211,7 @@ class HomeVoiceService : Service() {
 
         applyBestAvailableAudioRoute(restartWakeIfChanged = false)
         startAudioRouteController()
+        startAmbientMonitor()
 
         val notification = buildNotification()
 
@@ -224,6 +246,7 @@ class HomeVoiceService : Service() {
 
         stopAutoController()
         stopAudioRouteController()
+        stopAmbientMonitor()
 
         voskEngine?.shutdown()
         voskEngine = null
@@ -276,7 +299,7 @@ class HomeVoiceService : Service() {
                 retryCount = 0
                 waitingForGeminiQuestion = false
                 stopAndroidCommandRecognizerQuietly()
-                voskEngine?.startWakeListening()
+                startWakeListeningNow("return to wake")
             }
         }
     }
@@ -295,6 +318,48 @@ class HomeVoiceService : Service() {
     private fun stopAudioRouteController() {
         audioRouteCheckRunnable?.let { mainHandler.removeCallbacks(it) }
         audioRouteCheckRunnable = null
+    }
+
+    private fun startAmbientMonitor() {
+        if (!HomeVoiceConfig.getAdaptiveWakeEnabled(this)) {
+            HomeVoiceState.setAmbientWakeProfile(this, HomeVoiceConfig.AMBIENT_PROFILE_QUIET)
+            ambientProfile = HomeVoiceConfig.AMBIENT_PROFILE_QUIET
+            ambientDbfs = HomeVoiceState.getAmbientLevelDbfs(this).toDouble()
+            return
+        }
+
+        ambientProfile = HomeVoiceState.getAmbientWakeProfile(this)
+        ambientDbfs = HomeVoiceState.getAmbientLevelDbfs(this).toDouble()
+        ambientMonitor?.start()
+    }
+
+    private fun stopAmbientMonitor() {
+        ambientMonitor?.stop()
+    }
+
+    private fun handleAmbientProfileChanged(profile: String, dbfs: Double) {
+        ambientProfile = profile
+        ambientDbfs = dbfs
+
+        Log.d(TAG, "Ambient profile changed in service: profile=$profile dbfs=$dbfs interactive=$inInteractiveSession voiceActive=$voiceActive")
+
+        updateNotification()
+
+        if (voiceActive && !inInteractiveSession) {
+            startWakeListeningNow("ambient profile changed to $profile")
+        }
+    }
+
+    private fun startWakeListeningNow(reason: String) {
+        if (!voiceActive) {
+            Log.d(TAG, "Not starting wake because voiceActive=false. reason=$reason")
+            return
+        }
+
+        inInteractiveSession = false
+        stopAndroidCommandRecognizerQuietly()
+        Log.d(TAG, "Starting wake listening. reason=$reason ambient=$ambientProfile dbfs=$ambientDbfs")
+        voskEngine?.startWakeListening()
     }
 
     private fun startAutoController() {
@@ -368,6 +433,7 @@ class HomeVoiceService : Service() {
         if (!voiceActive) {
             Log.d(TAG, "Activating voice listener: $reason")
             voiceActive = true
+            inInteractiveSession = false
             cancelFollowUpWindow()
             retryCount = 0
             waitingForGeminiQuestion = false
@@ -381,6 +447,7 @@ class HomeVoiceService : Service() {
     private fun stopVoiceListeningOnly(reason: String) {
         Log.d(TAG, "Stopping voice listener only: $reason")
         voiceActive = false
+        inInteractiveSession = false
         cancelFollowUpWindow()
         retryCount = 0
         waitingForGeminiQuestion = false
@@ -395,7 +462,7 @@ class HomeVoiceService : Service() {
         mainHandler.postDelayed({
             if (voiceActive) {
                 stopAndroidCommandRecognizerQuietly()
-                voskEngine?.startWakeListening()
+                startWakeListeningNow("audio route changed")
             } else {
                 Log.d(TAG, "Not returning to wake because voiceActive=false")
             }
@@ -416,6 +483,8 @@ class HomeVoiceService : Service() {
             Log.d(TAG, "Not starting command capture because voiceActive=false")
             return
         }
+
+        inInteractiveSession = true
 
         if (commandRecognitionUsesAndroid()) {
             val languageTag = HomeVoiceConfig.getSpeechLanguageTag(this)
@@ -461,6 +530,7 @@ class HomeVoiceService : Service() {
         cancelFollowUpWindow()
 
         followUpMode = true
+        inInteractiveSession = true
         retryCount = 0
         waitingForGeminiQuestion = false
         followUpDeadlineMs = System.currentTimeMillis() + HomeVoiceConfig.getFollowUpWindowMs(this).toLong()
@@ -476,8 +546,7 @@ class HomeVoiceService : Service() {
                 waitingForGeminiQuestion = false
 
                 if (voiceActive) {
-                    stopAndroidCommandRecognizerQuietly()
-                    voskEngine?.startWakeListening()
+                    startWakeListeningNow("follow-up expired")
                 }
             }
         }
@@ -492,6 +561,7 @@ class HomeVoiceService : Service() {
         val cleanCommand = normalize(command)
         val wasFollowUp = followUpMode
 
+        inInteractiveSession = true
         cancelFollowUpWindow()
 
         Log.d(TAG, "Recognized command for handling: $cleanCommand")
@@ -564,8 +634,7 @@ class HomeVoiceService : Service() {
                 waitingForGeminiQuestion = false
 
                 if (voiceActive) {
-                    stopAndroidCommandRecognizerQuietly()
-                    voskEngine?.startWakeListening()
+                    startWakeListeningNow("follow-up expired")
                 }
             }
 
@@ -1169,6 +1238,14 @@ class HomeVoiceService : Service() {
             .trim()
     }
 
+    private fun ambientProfileToText(profile: String): String {
+        return when (profile) {
+            HomeVoiceConfig.AMBIENT_PROFILE_VERY_NOISY -> "Ambiente: mucho ruido"
+            HomeVoiceConfig.AMBIENT_PROFILE_NOISY -> "Ambiente: ruido"
+            else -> "Ambiente: tranquilo"
+        }
+    }
+
     private fun buildNotification(): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java)
 
@@ -1182,11 +1259,12 @@ class HomeVoiceService : Service() {
         val audioText = if (useBluetoothAudio) "Manos libres Bluetooth" else "Samsung"
         val modeText = if (serviceMode == HomeVoiceConfig.SERVICE_MODE_AUTO) "Auto" else "Manual"
         val listenText = if (voiceActive) "escuchando" else "en espera"
+        val ambientText = ambientProfileToText(ambientProfile)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("HomeVoice activo")
-            .setContentText("$modeText · $listenText · Audio: $audioText · $nightStatus")
+            .setContentText("$modeText · $listenText · $ambientText · Audio: $audioText")
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)

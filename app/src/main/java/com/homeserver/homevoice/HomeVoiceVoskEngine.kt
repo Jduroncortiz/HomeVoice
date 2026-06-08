@@ -104,7 +104,9 @@ class HomeVoiceVoskEngine(
         )
 
         val primaryWake = getWakePhrases().firstOrNull() ?: "oye casa"
-        onStatus("Escuchando: $primaryWake")
+        val profile = HomeVoiceState.getAmbientWakeProfile(context)
+        val effectiveSensitivity = getEffectiveWakeSensitivity()
+        onStatus("Escuchando: $primaryWake · ambiente=$profile · sensibilidad=$effectiveSensitivity")
     }
 
     fun startCommandListening() {
@@ -340,10 +342,8 @@ class HomeVoiceVoskEngine(
     private fun handleWakeText(text: String) {
         val normalized = normalize(text)
         val wakePhrases = getWakePhrases().sortedByDescending { it.length }
-        val sensitivity = HomeVoiceConfig.getWakeSensitivity(context)
-        val allowWakeWithCommand =
-            HomeVoiceConfig.getAllowWakeWithCommand(context) &&
-                    sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_STRICT
+        val sensitivity = getEffectiveWakeSensitivity()
+        val allowWakeWithCommand = getEffectiveAllowWakeWithCommand(sensitivity)
 
         for (wake in wakePhrases) {
             val trailingCommand = findWakeTrailingCommand(
@@ -598,8 +598,30 @@ class HomeVoiceVoskEngine(
         return text
     }
 
+    private fun getEffectiveWakeSensitivity(): String {
+        val configured = HomeVoiceConfig.getWakeSensitivity(context)
+
+        if (!HomeVoiceConfig.getAdaptiveWakeEnabled(context)) {
+            return configured
+        }
+
+        return when (HomeVoiceState.getAmbientWakeProfile(context)) {
+            HomeVoiceConfig.AMBIENT_PROFILE_VERY_NOISY -> HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE
+            HomeVoiceConfig.AMBIENT_PROFILE_NOISY -> when (configured) {
+                HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE -> HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE
+                else -> HomeVoiceConfig.WAKE_SENSITIVITY_STRICT
+            }
+            else -> configured
+        }
+    }
+
+    private fun getEffectiveAllowWakeWithCommand(sensitivity: String): Boolean {
+        return HomeVoiceConfig.getAllowWakeWithCommand(context) &&
+                sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_STRICT
+    }
+
     private fun getWakePhrases(): List<String> {
-        val sensitivity = HomeVoiceConfig.getWakeSensitivity(context)
+        val sensitivity = getEffectiveWakeSensitivity()
 
         if (sensitivity == HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE) {
             return HomeVoiceConfig.getMovieWakePhrasesList(context)
@@ -627,10 +649,8 @@ class HomeVoiceVoskEngine(
 
     private fun buildWakeGrammarPhrases(): List<String> {
         val wakePhrases = getWakePhrases()
-        val sensitivity = HomeVoiceConfig.getWakeSensitivity(context)
-        val allowWakeWithCommand =
-            HomeVoiceConfig.getAllowWakeWithCommand(context) &&
-                    sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_STRICT
+        val sensitivity = getEffectiveWakeSensitivity()
+        val allowWakeWithCommand = getEffectiveAllowWakeWithCommand(sensitivity)
 
         if (!allowWakeWithCommand) {
             return wakePhrases

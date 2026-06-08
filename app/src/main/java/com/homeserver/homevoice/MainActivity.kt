@@ -155,6 +155,22 @@ fun HomeVoiceScreen() {
         mutableStateOf(HomeVoiceConfig.getAllowWakeWithCommand(context))
     }
 
+    var adaptiveWakeEnabled by remember {
+        mutableStateOf(HomeVoiceConfig.getAdaptiveWakeEnabled(context))
+    }
+
+    var ambientNoisyDbfs by remember {
+        mutableStateOf(HomeVoiceConfig.getAmbientNoisyDbfs(context).toFloat())
+    }
+
+    var ambientVeryNoisyDbfs by remember {
+        mutableStateOf(HomeVoiceConfig.getAmbientVeryNoisyDbfs(context).toFloat())
+    }
+
+    var ambientSampleIntervalSeconds by remember {
+        mutableStateOf(HomeVoiceConfig.getAmbientSampleIntervalSeconds(context).toFloat())
+    }
+
     var wakePhrases by remember {
         mutableStateOf(HomeVoiceConfig.getWakePhrasesText(context))
     }
@@ -249,6 +265,10 @@ fun HomeVoiceScreen() {
         HomeVoiceConfig.saveSpeechLanguageTag(context, speechLanguageTag)
         HomeVoiceConfig.saveWakeSensitivity(context, wakeSensitivity)
         HomeVoiceConfig.saveAllowWakeWithCommand(context, allowWakeWithCommand)
+        HomeVoiceConfig.saveAdaptiveWakeEnabled(context, adaptiveWakeEnabled)
+        HomeVoiceConfig.saveAmbientNoisyDbfs(context, ambientNoisyDbfs.toInt())
+        HomeVoiceConfig.saveAmbientVeryNoisyDbfs(context, ambientVeryNoisyDbfs.toInt())
+        HomeVoiceConfig.saveAmbientSampleIntervalSeconds(context, ambientSampleIntervalSeconds.toInt())
         HomeVoiceConfig.saveWakePhrases(context, wakePhrases)
         HomeVoiceConfig.saveMovieWakePhrases(context, movieWakePhrases)
         HomeVoiceConfig.saveExtraPhrases(context, extraPhrases)
@@ -428,6 +448,10 @@ fun HomeVoiceScreen() {
                         speechLanguageTag = speechLanguageTag,
                         wakeSensitivity = wakeSensitivity,
                         allowWakeWithCommand = allowWakeWithCommand,
+                        adaptiveWakeEnabled = adaptiveWakeEnabled,
+                        ambientNoisyDbfs = ambientNoisyDbfs,
+                        ambientVeryNoisyDbfs = ambientVeryNoisyDbfs,
+                        ambientSampleIntervalSeconds = ambientSampleIntervalSeconds,
                         wakePhrases = wakePhrases,
                         movieWakePhrases = movieWakePhrases,
                         extraPhrases = extraPhrases,
@@ -438,6 +462,10 @@ fun HomeVoiceScreen() {
                         onSpeechLanguageTagChange = { speechLanguageTag = it },
                         onWakeSensitivityChange = { wakeSensitivity = it },
                         onAllowWakeWithCommandChange = { allowWakeWithCommand = it },
+                        onAdaptiveWakeEnabledChange = { adaptiveWakeEnabled = it },
+                        onAmbientNoisyDbfsChange = { ambientNoisyDbfs = it },
+                        onAmbientVeryNoisyDbfsChange = { ambientVeryNoisyDbfs = it },
+                        onAmbientSampleIntervalSecondsChange = { ambientSampleIntervalSeconds = it },
                         onWakePhrasesChange = { wakePhrases = it },
                         onMovieWakePhrasesChange = { movieWakePhrases = it },
                         onExtraPhrasesChange = { extraPhrases = it },
@@ -737,6 +765,10 @@ private fun VoicePage(
     speechLanguageTag: String,
     wakeSensitivity: String,
     allowWakeWithCommand: Boolean,
+    adaptiveWakeEnabled: Boolean,
+    ambientNoisyDbfs: Float,
+    ambientVeryNoisyDbfs: Float,
+    ambientSampleIntervalSeconds: Float,
     wakePhrases: String,
     movieWakePhrases: String,
     extraPhrases: String,
@@ -747,6 +779,10 @@ private fun VoicePage(
     onSpeechLanguageTagChange: (String) -> Unit,
     onWakeSensitivityChange: (String) -> Unit,
     onAllowWakeWithCommandChange: (Boolean) -> Unit,
+    onAdaptiveWakeEnabledChange: (Boolean) -> Unit,
+    onAmbientNoisyDbfsChange: (Float) -> Unit,
+    onAmbientVeryNoisyDbfsChange: (Float) -> Unit,
+    onAmbientSampleIntervalSecondsChange: (Float) -> Unit,
     onWakePhrasesChange: (String) -> Unit,
     onMovieWakePhrasesChange: (String) -> Unit,
     onExtraPhrasesChange: (String) -> Unit,
@@ -836,6 +872,54 @@ private fun VoicePage(
                 },
                 checked = allowWakeWithCommand,
                 onCheckedChange = onAllowWakeWithCommandChange
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Divider()
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SettingSwitchRow(
+                title = "Wake adaptativo por ambiente",
+                subtitle = if (adaptiveWakeEnabled) {
+                    "Tranquilo = sensibilidad configurada. Ruido = Estricto. Mucho ruido/película = Película."
+                } else {
+                    "Usa siempre la sensibilidad seleccionada arriba."
+                },
+                checked = adaptiveWakeEnabled,
+                onCheckedChange = onAdaptiveWakeEnabledChange
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "Recomendación: deja Wake adaptativo activado. Baja el umbral de ruido si cambia tarde a Estricto; súbelo si se endurece demasiado pronto.",
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            DbfsSlider(
+                title = "Umbral Ruido → Estricto",
+                valueDbfs = ambientNoisyDbfs,
+                range = -60f..-25f,
+                stepDb = 1,
+                onValueChange = onAmbientNoisyDbfsChange
+            )
+
+            DbfsSlider(
+                title = "Umbral Mucho ruido → Película",
+                valueDbfs = ambientVeryNoisyDbfs,
+                range = -50f..-15f,
+                stepDb = 1,
+                onValueChange = onAmbientVeryNoisyDbfsChange
+            )
+
+            SecondsSlider(
+                title = "Comprobar ambiente cada",
+                valueSeconds = ambientSampleIntervalSeconds,
+                range = 3f..60f,
+                stepSeconds = 1,
+                onValueChange = onAmbientSampleIntervalSecondsChange
             )
         }
     }
@@ -1207,6 +1291,35 @@ private fun SettingSwitchRow(
             onCheckedChange = onCheckedChange
         )
     }
+}
+
+@Composable
+private fun DbfsSlider(
+    title: String,
+    valueDbfs: Float,
+    range: ClosedFloatingPointRange<Float>,
+    stepDb: Int,
+    onValueChange: (Float) -> Unit
+) {
+    val rounded = ((valueDbfs / stepDb).toInt() * stepDb).toFloat().coerceIn(range.start, range.endInclusive)
+
+    Text(
+        text = "$title: ${rounded.toInt()} dBFS",
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.fillMaxWidth()
+    )
+
+    Slider(
+        value = rounded,
+        onValueChange = { newValue ->
+            val stepped = ((newValue / stepDb).toInt() * stepDb).toFloat().coerceIn(range.start, range.endInclusive)
+            onValueChange(stepped)
+        },
+        valueRange = range,
+        modifier = Modifier.fillMaxWidth()
+    )
+
+    Spacer(modifier = Modifier.height(8.dp))
 }
 
 @Composable
