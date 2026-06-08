@@ -343,8 +343,7 @@ class HomeVoiceVoskEngine(
         val sensitivity = HomeVoiceConfig.getWakeSensitivity(context)
         val allowWakeWithCommand =
             HomeVoiceConfig.getAllowWakeWithCommand(context) &&
-                    sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_STRICT &&
-                    sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE
+                    sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_STRICT
 
         for (wake in wakePhrases) {
             val trailingCommand = findWakeTrailingCommand(
@@ -406,7 +405,15 @@ class HomeVoiceVoskEngine(
             }
 
             HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE -> {
-                if (wakeWordCount >= 3 && recognizedText == wakePhrase) "" else null
+                if (wakeWordCount < 3) {
+                    null
+                } else if (recognizedText == wakePhrase) {
+                    ""
+                } else if (allowWakeWithCommand && recognizedText.startsWith("$wakePhrase ")) {
+                    recognizedText.removePrefix(wakePhrase).trim()
+                } else {
+                    null
+                }
             }
 
             else -> {
@@ -594,21 +601,28 @@ class HomeVoiceVoskEngine(
     private fun getWakePhrases(): List<String> {
         val sensitivity = HomeVoiceConfig.getWakeSensitivity(context)
 
-        val configured = HomeVoiceConfig.getWakePhrasesList(context)
+        if (sensitivity == HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE) {
+            return HomeVoiceConfig.getMovieWakePhrasesList(context)
+                .map { normalize(it) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .filter { phrase ->
+                    phrase.split(Regex("\\s+")).count { it.isNotBlank() } >= 3
+                }
+                .ifEmpty {
+                    listOf(
+                        "oye asistente de casa",
+                        "sistema de casa escucha",
+                        "casa inteligente escucha"
+                    )
+                }
+        }
+
+        return HomeVoiceConfig.getWakePhrasesList(context)
             .map { normalize(it) }
             .filter { it.isNotBlank() }
             .distinct()
-            .ifEmpty { listOf("oye home voice", "casa escucha", "asistente casa") }
-
-        if (sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE) {
-            return configured
-        }
-
-        return configured
-            .filter { phrase ->
-                phrase.split(Regex("\\s+")).count { it.isNotBlank() } >= 3
-            }
-            .ifEmpty { listOf("oye home voice") }
+            .ifEmpty { listOf("oye asistente", "asistente escucha", "casa escucha") }
     }
 
     private fun buildWakeGrammarPhrases(): List<String> {
@@ -616,8 +630,7 @@ class HomeVoiceVoskEngine(
         val sensitivity = HomeVoiceConfig.getWakeSensitivity(context)
         val allowWakeWithCommand =
             HomeVoiceConfig.getAllowWakeWithCommand(context) &&
-                    sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_STRICT &&
-                    sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_MOVIE
+                    sensitivity != HomeVoiceConfig.WAKE_SENSITIVITY_STRICT
 
         if (!allowWakeWithCommand) {
             return wakePhrases

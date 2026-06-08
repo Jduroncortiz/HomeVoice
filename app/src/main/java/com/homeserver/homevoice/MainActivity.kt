@@ -159,6 +159,10 @@ fun HomeVoiceScreen() {
         mutableStateOf(HomeVoiceConfig.getWakePhrasesText(context))
     }
 
+    var movieWakePhrases by remember {
+        mutableStateOf(HomeVoiceConfig.getMovieWakePhrasesText(context))
+    }
+
     var extraPhrases by remember {
         mutableStateOf(HomeVoiceConfig.getExtraPhrasesText(context))
     }
@@ -246,6 +250,7 @@ fun HomeVoiceScreen() {
         HomeVoiceConfig.saveWakeSensitivity(context, wakeSensitivity)
         HomeVoiceConfig.saveAllowWakeWithCommand(context, allowWakeWithCommand)
         HomeVoiceConfig.saveWakePhrases(context, wakePhrases)
+        HomeVoiceConfig.saveMovieWakePhrases(context, movieWakePhrases)
         HomeVoiceConfig.saveExtraPhrases(context, extraPhrases)
         HomeVoiceConfig.saveFollowUpEndPhrases(context, followUpEndPhrases)
         HomeVoiceConfig.savePhoneDimeListenDelayMs(context, phoneDimeDelay.toInt())
@@ -424,6 +429,7 @@ fun HomeVoiceScreen() {
                         wakeSensitivity = wakeSensitivity,
                         allowWakeWithCommand = allowWakeWithCommand,
                         wakePhrases = wakePhrases,
+                        movieWakePhrases = movieWakePhrases,
                         extraPhrases = extraPhrases,
                         followUpEndPhrases = followUpEndPhrases,
                         onDeviceNameChange = { deviceName = it },
@@ -433,6 +439,7 @@ fun HomeVoiceScreen() {
                         onWakeSensitivityChange = { wakeSensitivity = it },
                         onAllowWakeWithCommandChange = { allowWakeWithCommand = it },
                         onWakePhrasesChange = { wakePhrases = it },
+                        onMovieWakePhrasesChange = { movieWakePhrases = it },
                         onExtraPhrasesChange = { extraPhrases = it },
                         onFollowUpEndPhrasesChange = { followUpEndPhrases = it },
                         onSave = {
@@ -731,6 +738,7 @@ private fun VoicePage(
     wakeSensitivity: String,
     allowWakeWithCommand: Boolean,
     wakePhrases: String,
+    movieWakePhrases: String,
     extraPhrases: String,
     followUpEndPhrases: String,
     onDeviceNameChange: (String) -> Unit,
@@ -740,6 +748,7 @@ private fun VoicePage(
     onWakeSensitivityChange: (String) -> Unit,
     onAllowWakeWithCommandChange: (Boolean) -> Unit,
     onWakePhrasesChange: (String) -> Unit,
+    onMovieWakePhrasesChange: (String) -> Unit,
     onExtraPhrasesChange: (String) -> Unit,
     onFollowUpEndPhrasesChange: (String) -> Unit,
     onSave: () -> Unit,
@@ -774,10 +783,10 @@ private fun VoicePage(
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text("Activación / Wake word", style = MaterialTheme.typography.titleSmall)
+            Text("Activación / palabra de activación", style = MaterialTheme.typography.titleSmall)
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Experimento 1: endurece Vosk como detector de activación. Esto no es todavía openWakeWord real, pero reduce falsos positivos con películas.",
+                text = "Endurece la activación con Vosk. En modo Película se usan frases largas configuradas abajo y se exige coincidencia exacta.",
                 style = MaterialTheme.typography.bodySmall
             )
             Spacer(modifier = Modifier.height(10.dp))
@@ -819,11 +828,11 @@ private fun VoicePage(
             Spacer(modifier = Modifier.height(12.dp))
 
             SettingSwitchRow(
-                title = "Permitir wake + comando",
+                title = "Permitir activación + comando",
                 subtitle = if (allowWakeWithCommand) {
-                    "Más cómodo, pero aumenta falsos despertares con Vosk. No se aplica en Estricto/Película."
+                    "Más cómodo en ambiente tranquilo. En Película solo funciona con frases largas configuradas abajo."
                 } else {
-                    "Más robusto: primero wake word, luego Dime, luego comando."
+                    "Más robusto: primero palabra de activación, luego Dime, luego comando."
                 },
                 checked = allowWakeWithCommand,
                 onCheckedChange = onAllowWakeWithCommandChange
@@ -936,21 +945,47 @@ private fun VoicePage(
 
     Spacer(modifier = Modifier.height(14.dp))
 
-    Text(
-        text = "Frases de activación. Para reducir falsos positivos, usa frases poco comunes como “oye home voice” o “casa escucha”.",
-        style = MaterialTheme.typography.bodyMedium
-    )
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("Frases de activación", style = MaterialTheme.typography.titleSmall)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Usa frases naturales en español y evita palabras difíciles de pronunciar. En películas/ruido conviene una frase más larga y poco común.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Recomendadas normal: “oye asistente”, “asistente escucha”, “casa escucha”.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                text = "Recomendadas película: “oye asistente de casa”, “sistema de casa escucha”, “casa inteligente escucha”.",
+                style = MaterialTheme.typography.bodySmall
+            )
 
-    Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-    OutlinedTextField(
-        value = wakePhrases,
-        onValueChange = onWakePhrasesChange,
-        label = { Text("Frases de activación, una por línea") },
-        minLines = 4,
-        maxLines = 8,
-        modifier = Modifier.fillMaxWidth()
-    )
+            OutlinedTextField(
+                value = wakePhrases,
+                onValueChange = onWakePhrasesChange,
+                label = { Text("Frases de activación normal, una por línea") },
+                minLines = 4,
+                maxLines = 8,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedTextField(
+                value = movieWakePhrases,
+                onValueChange = onMovieWakePhrasesChange,
+                label = { Text("Frases de activación en película/ruido") },
+                minLines = 4,
+                maxLines = 8,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
 
     Spacer(modifier = Modifier.height(10.dp))
 

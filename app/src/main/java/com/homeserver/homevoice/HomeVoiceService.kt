@@ -687,7 +687,7 @@ class HomeVoiceService : Service() {
             "mil gracias",
             "te lo agradezco",
             "muy amable",
-            "gracias home voice",
+            "gracias asistente",
             "gracias casa",
             "perfecto gracias",
             "vale gracias",

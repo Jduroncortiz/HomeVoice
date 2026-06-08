@@ -31,6 +31,7 @@ object HomeVoiceConfig {
     private const val KEY_DEVICE_NAME = "device_name"
     private const val KEY_EXTRA_PHRASES = "extra_phrases"
     private const val KEY_WAKE_PHRASES = "wake_phrases"
+    private const val KEY_MOVIE_WAKE_PHRASES = "movie_wake_phrases"
     private const val KEY_FOLLOW_UP_END_PHRASES = "follow_up_end_phrases"
     private const val KEY_USE_BLUETOOTH_AUDIO = "use_bluetooth_audio"
     private const val KEY_GEMINI_API_KEY = "gemini_api_key"
@@ -76,6 +77,10 @@ object HomeVoiceConfig {
 
     fun saveWakePhrases(context: Context, value: String) {
         prefs(context).edit().putString(KEY_WAKE_PHRASES, value.trim()).apply()
+    }
+
+    fun saveMovieWakePhrases(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_MOVIE_WAKE_PHRASES, value.trim()).apply()
     }
 
     fun saveFollowUpEndPhrases(context: Context, value: String) {
@@ -148,6 +153,19 @@ object HomeVoiceConfig {
             .distinct()
     }
 
+    fun getMovieWakePhrasesText(context: Context): String {
+        return prefs(context).getString(KEY_MOVIE_WAKE_PHRASES, defaultMovieWakePhrases())
+            ?: defaultMovieWakePhrases()
+    }
+
+    fun getMovieWakePhrasesList(context: Context): List<String> {
+        return getMovieWakePhrasesText(context)
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
     fun getExtraPhrasesText(context: Context): String {
         return prefs(context).getString(KEY_EXTRA_PHRASES, defaultExtraPhrases()) ?: defaultExtraPhrases()
     }
@@ -175,10 +193,20 @@ object HomeVoiceConfig {
 
     private fun defaultWakePhrases(): String {
         return """
-            oye home voice
+            oye asistente
+            asistente escucha
             casa escucha
-            asistente casa
             oye casa
+        """.trimIndent()
+    }
+
+    private fun defaultMovieWakePhrases(): String {
+        return """
+            oye asistente de casa
+            asistente de casa despierta
+            sistema de casa escucha
+            casa inteligente escucha
+            asistente doméstico escucha
         """.trimIndent()
     }
 
@@ -206,7 +234,7 @@ object HomeVoiceConfig {
             apaga la lampara
             prende el foco
             apaga el foco
-            oye home voice enciende el ventilador
+            oye asistente enciende el ventilador
             casa escucha apaga el ventilador
         """.trimIndent()
     }
