@@ -3,6 +3,8 @@ package com.homeserver.homevoice
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -22,19 +24,61 @@ class HomeVoiceSpeechRecognizer(
     private val recognizer: SpeechRecognizer =
         SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private var bestPartialResult: String = ""
+    private var startGeneration = 0
+    private var pendingStart: Runnable? = null
+    private var startedAtMs = 0L
+    private var readyAtMs = 0L
+    private var speechBeganAtMs = 0L
+    private var lastPartialAtMs = 0L
+    private var maxRmsDb = Float.NEGATIVE_INFINITY
+    private var activeLanguageTag = HomeVoiceConfig.SPEECH_LANG_ES_ES
+    private var earlyNoMatchProtectUntilMs = 0L
+    private var earlyNoMatchProtectLabel = ""
+
+    /**
+     * Guard after recognizer.cancel(). Some Samsung / Google recognizer builds lose the
+     * first utterance if startListening() is called immediately after cancel() or just after
+     * another microphone client released the input stream.
+     */
+    private val cancelToStartGuardMs = 150L
 
     init {
         recognizer.setRecognitionListener(this)
     }
 
-    fun startListening(languageTag: String = HomeVoiceConfig.SPEECH_LANG_ES_ES) {
+    fun startListening(
+        languageTag: String = HomeVoiceConfig.SPEECH_LANG_ES_ES,
+        earlyNoMatchProtectUntilMs: Long = 0L,
+        earlyNoMatchProtectLabel: String = ""
+    ) {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             onErrorMessage("No hay servicio de reconocimiento de voz disponible en este teléfono.")
             return
         }
 
+        startGeneration += 1
+        val generation = startGeneration
+        activeLanguageTag = languageTag
+        this.earlyNoMatchProtectUntilMs = earlyNoMatchProtectUntilMs
+        this.earlyNoMatchProtectLabel = earlyNoMatchProtectLabel
+
+        pendingStart?.let { mainHandler.removeCallbacks(it) }
+        pendingStart = null
+
         bestPartialResult = ""
+        startedAtMs = 0L
+        readyAtMs = 0L
+        speechBeganAtMs = 0L
+        lastPartialAtMs = 0L
+        maxRmsDb = Float.NEGATIVE_INFINITY
+
+        val remainingProtectionMs = (earlyNoMatchProtectUntilMs - System.currentTimeMillis()).coerceAtLeast(0L).toInt()
+        val minSpeechMs = maxOf(1600, remainingProtectionMs.coerceAtMost(5000))
+        val completeSilenceMs = maxOf(900, (remainingProtectionMs / 2).coerceAtMost(2500).toInt())
+        val possibleSilenceMs = maxOf(650, (remainingProtectionMs / 3).coerceAtMost(1800).toInt())
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
@@ -47,34 +91,64 @@ class HomeVoiceSpeechRecognizer(
             putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, languageTag)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
 
             /*
-             * Importante:
-             * Antes estos tiempos eran demasiado agresivos.
-             * Eso hacía que frases como "enciende el aire acondicionado"
-             * acabaran como "enciende el aire".
+             * Perfil rápido para órdenes domésticas cortas. Estos extras son sugerencias:
+             * muchos reconocedores Android los ignoran parcialmente, pero bajarlos reduce
+             * esperas innecesarias cuando la frase ya terminó.
              */
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3500)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800)
-
-            /*
-             * Esto intenta evitar que Android use un modo demasiado corto.
-             */
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, minSpeechMs)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, completeSilenceMs)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, possibleSilenceMs)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Di el comando completo")
         }
 
         try {
             recognizer.cancel()
-            onStatus("Escuchando comando con Android ($languageTag)...")
-            recognizer.startListening(intent)
         } catch (e: Exception) {
-            Log.e(TAG, "startListening failed", e)
-            onErrorMessage("No he podido iniciar el reconocimiento de voz: ${e.message}")
+            Log.w(TAG, "cancel before start failed", e)
+        }
+
+        val delayedStart = Runnable {
+            if (generation != startGeneration) {
+                Log.d(TAG, "[RECOGNITION][ANDROID][START_SKIPPED] stale generation=$generation current=$startGeneration")
+                return@Runnable
+            }
+
+            try {
+                startedAtMs = System.currentTimeMillis()
+                val protectRemaining = (this.earlyNoMatchProtectUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                Log.d(TAG, "[RECOGNITION][ANDROID][START] language=$languageTag guardMs=$cancelToStartGuardMs minMs=$minSpeechMs completeSilenceMs=$completeSilenceMs possibleSilenceMs=$possibleSilenceMs protectRemainingMs=$protectRemaining")
+                HomeVoiceState.appendRuntimeEvent(context, "Android inicia", "Idioma $languageTag · guardia ${cancelToStartGuardMs}ms · protegido ${protectRemaining}ms")
+                onStatus("Escuchando comando con Android ($languageTag)...")
+                recognizer.startListening(intent)
+            } catch (e: Exception) {
+                Log.e(TAG, "startListening failed", e)
+                onErrorMessage("No he podido iniciar el reconocimiento de voz: ${e.message}")
+            }
+        }
+
+        pendingStart = delayedStart
+        mainHandler.postDelayed(delayedStart, cancelToStartGuardMs)
+    }
+
+    fun extendEarlyNoMatchProtection(untilMs: Long, label: String) {
+        if (untilMs > earlyNoMatchProtectUntilMs) {
+            earlyNoMatchProtectUntilMs = untilMs
+            earlyNoMatchProtectLabel = label
+            val remaining = (untilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            Log.d(TAG, "[RECOGNITION][ANDROID][EARLY_CLOSE_PROTECT_EXTENDED] label=$label remainingMs=$remaining")
+            HomeVoiceState.appendRuntimeEvent(context, "Android protegido", "$label · ${remaining}ms")
         }
     }
 
     fun stopListening() {
+        startGeneration += 1
+        earlyNoMatchProtectUntilMs = 0L
+        earlyNoMatchProtectLabel = ""
+        pendingStart?.let { mainHandler.removeCallbacks(it) }
+        pendingStart = null
         try {
             recognizer.stopListening()
         } catch (e: Exception) {
@@ -83,6 +157,11 @@ class HomeVoiceSpeechRecognizer(
     }
 
     fun cancelListening() {
+        startGeneration += 1
+        earlyNoMatchProtectUntilMs = 0L
+        earlyNoMatchProtectLabel = ""
+        pendingStart?.let { mainHandler.removeCallbacks(it) }
+        pendingStart = null
         try {
             recognizer.cancel()
         } catch (e: Exception) {
@@ -91,6 +170,11 @@ class HomeVoiceSpeechRecognizer(
     }
 
     fun destroy() {
+        startGeneration += 1
+        earlyNoMatchProtectUntilMs = 0L
+        earlyNoMatchProtectLabel = ""
+        pendingStart?.let { mainHandler.removeCallbacks(it) }
+        pendingStart = null
         try {
             recognizer.cancel()
             recognizer.destroy()
@@ -100,15 +184,26 @@ class HomeVoiceSpeechRecognizer(
     }
 
     override fun onReadyForSpeech(params: Bundle?) {
-        onStatus("Listo. Di el comando completo.")
+        readyAtMs = System.currentTimeMillis()
+        val latencyMs = if (startedAtMs > 0L) readyAtMs - startedAtMs else -1L
+        Log.d(TAG, "[RECOGNITION][ANDROID][READY] latencyMs=$latencyMs")
+        HomeVoiceState.appendRuntimeEvent(context, "Android listo", "Mic abierto en ${latencyMs}ms · si oyes Dime, puedes hablar casi seguido")
+        onStatus("Listo para el comando.")
     }
 
     override fun onBeginningOfSpeech() {
+        speechBeganAtMs = System.currentTimeMillis()
+        val fromStartMs = if (startedAtMs > 0L) speechBeganAtMs - startedAtMs else -1L
+        val fromReadyMs = if (readyAtMs > 0L) speechBeganAtMs - readyAtMs else -1L
+        Log.d(TAG, "[RECOGNITION][ANDROID][SPEECH_BEGIN] fromStartMs=$fromStartMs fromReadyMs=$fromReadyMs")
+        HomeVoiceState.appendRuntimeEvent(context, "Android detectó voz", "Inicio de frase · listo→voz ${fromReadyMs}ms")
         onStatus("Te estoy escuchando...")
     }
 
     override fun onRmsChanged(rmsdB: Float) {
-        // No hacemos nada todavía.
+        if (rmsdB > maxRmsDb) {
+            maxRmsDb = rmsdB
+        }
     }
 
     override fun onBufferReceived(buffer: ByteArray?) {
@@ -116,10 +211,42 @@ class HomeVoiceSpeechRecognizer(
     }
 
     override fun onEndOfSpeech() {
+        val now = System.currentTimeMillis()
+        val durationMs = if (speechBeganAtMs > 0L) now - speechBeganAtMs else -1L
+        val readyToEndMs = if (readyAtMs > 0L) now - readyAtMs else -1L
+        val rmsText = if (maxRmsDb.isFinite()) "%.1f".format(maxRmsDb) else "-"
+        Log.d(TAG, "[RECOGNITION][ANDROID][SPEECH_END] bestPartial=$bestPartialResult durationMs=$durationMs readyToEndMs=$readyToEndMs maxRms=$rmsText")
+        if (bestPartialResult.isBlank()) {
+            HomeVoiceState.appendRuntimeEvent(context, "Android fin sin parcial", "dur=${durationMs}ms · rmsMax=$rmsText")
+        }
         onStatus("Procesando voz...")
     }
 
     override fun onError(error: Int) {
+        val nowForProtection = System.currentTimeMillis()
+        val remainingProtectionMs = earlyNoMatchProtectUntilMs - nowForProtection
+        if (
+            (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
+            bestPartialResult.isBlank() &&
+            remainingProtectionMs > 0L
+        ) {
+            val rmsText = if (maxRmsDb.isFinite()) "%.1f".format(maxRmsDb) else "-"
+            Log.w(TAG, "[RECOGNITION][ANDROID][EARLY_CLOSE_RESTART] code=$error remainingMs=$remainingProtectionMs label=$earlyNoMatchProtectLabel maxRms=$rmsText")
+            HomeVoiceState.appendRuntimeEvent(context, "Android cerró pronto", "Reabro escucha · quedan ${remainingProtectionMs}ms · rms=$rmsText")
+            mainHandler.postDelayed({
+                if (System.currentTimeMillis() < earlyNoMatchProtectUntilMs) {
+                    startListening(
+                        languageTag = activeLanguageTag,
+                        earlyNoMatchProtectUntilMs = earlyNoMatchProtectUntilMs,
+                        earlyNoMatchProtectLabel = earlyNoMatchProtectLabel
+                    )
+                } else {
+                    onErrorMessage("No he entendido el comando.")
+                }
+            }, 80L)
+            return
+        }
+
         /*
          * A veces Android lanza ERROR_NO_MATCH aunque sí hubiese un resultado parcial útil.
          * En ese caso usamos el mejor parcial.
@@ -129,7 +256,8 @@ class HomeVoiceSpeechRecognizer(
                     error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
             bestPartialResult.isNotBlank()
         ) {
-            Log.w(TAG, "Using partial result after error: $bestPartialResult")
+            Log.w(TAG, "[RECOGNITION][ANDROID][FALLBACK_PARTIAL_AFTER_ERROR] text=$bestPartialResult")
+            HomeVoiceState.appendRuntimeEvent(context, "Android usa parcial", bestPartialResult.take(120))
             onTextRecognized(bestPartialResult)
             return
         }
@@ -148,7 +276,13 @@ class HomeVoiceSpeechRecognizer(
             else -> "Error de reconocimiento de voz: $error"
         }
 
-        Log.w(TAG, message)
+        val now = System.currentTimeMillis()
+        val fromStartMs = if (startedAtMs > 0L) now - startedAtMs else -1L
+        val readyMs = if (readyAtMs > 0L) readyAtMs - startedAtMs else -1L
+        val speechMs = if (speechBeganAtMs > 0L) now - speechBeganAtMs else -1L
+        val rmsText = if (maxRmsDb.isFinite()) "%.1f".format(maxRmsDb) else "-"
+        Log.w(TAG, "[RECOGNITION][ANDROID][ERROR] code=$error message=$message bestPartial=$bestPartialResult fromStartMs=$fromStartMs readyLatencyMs=$readyMs speechMs=$speechMs maxRms=$rmsText")
+        HomeVoiceState.appendRuntimeEvent(context, "Android error", "$message · parcial: ${bestPartialResult.take(80)} · rms=$rmsText")
         onErrorMessage(message)
     }
 
@@ -182,8 +316,10 @@ class HomeVoiceSpeechRecognizer(
             return
         }
 
-        Log.d(TAG, "Recognized final candidates: $candidates")
-        Log.d(TAG, "Selected: $bestMatch")
+        val elapsedMs = if (startedAtMs > 0L) System.currentTimeMillis() - startedAtMs else -1L
+        Log.d(TAG, "[RECOGNITION][ANDROID][FINAL_CANDIDATES] $candidates elapsedMs=$elapsedMs")
+        Log.d(TAG, "[RECOGNITION][ANDROID][SELECTED] $bestMatch")
+        HomeVoiceState.appendRuntimeEvent(context, "Android detectó", "${bestMatch.take(100)} · ${elapsedMs}ms")
 
         onTextRecognized(bestMatch)
     }
@@ -209,6 +345,9 @@ class HomeVoiceSpeechRecognizer(
                 bestPartialResult = partial
             }
 
+            lastPartialAtMs = System.currentTimeMillis()
+            val elapsedMs = if (startedAtMs > 0L) lastPartialAtMs - startedAtMs else -1L
+            Log.d(TAG, "[RECOGNITION][ANDROID][PARTIAL] candidates=$matches selected=$partial best=$bestPartialResult elapsedMs=$elapsedMs")
             onStatus("Oyendo: $partial")
         }
     }

@@ -70,4 +70,39 @@ object HomeVoiceApiClient {
             connection.disconnect()
         }
     }
+    fun fetchVoicePhrasesSnapshot(
+        serverUrl: String,
+        token: String
+    ): JSONObject {
+        val cleanServerUrl = serverUrl.trim().trimEnd('/')
+        val endpoint = "$cleanServerUrl/api/v1/voice/phrases"
+
+        val connection = URL(endpoint).openConnection() as HttpURLConnection
+
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 5000
+            connection.readTimeout = 8000
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Authorization", "Bearer ${token.trim()}")
+
+            val responseCode = connection.responseCode
+            val responseText = if (responseCode in 200..299) {
+                connection.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                connection.errorStream?.bufferedReader()?.use { it.readText() }
+                    ?: """{"ok":false,"error":"http_$responseCode"}"""
+            }
+
+            val json = JSONObject(responseText)
+            if (responseCode !in 200..299) {
+                throw RuntimeException("Voice phrases HTTP $responseCode: ${json.optString("error", responseText)}")
+            }
+
+            return json
+        } finally {
+            connection.disconnect()
+        }
+    }
+
 }

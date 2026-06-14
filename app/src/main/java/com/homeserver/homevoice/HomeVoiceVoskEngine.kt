@@ -151,14 +151,25 @@ class HomeVoiceVoskEngine(
             }
         }
 
+        val maxWaitMs = HomeVoiceConfig.getCommandMaxWaitMs(context).toLong()
+        HomeVoiceState.setRuntimeTimer(
+            context = context,
+            timerName = "#7 Vosk: máximo escuchando comando",
+            timerEndMs = System.currentTimeMillis() + maxWaitMs,
+            title = "Escuchando comando",
+            detail = "Vosk offline: límite máximo activo",
+            listening = true
+        )
+
         mainHandler.postDelayed(
             maxCommandTimeoutRunnable!!,
-            HomeVoiceConfig.getCommandMaxWaitMs(context).toLong()
+            maxWaitMs
         )
     }
 
     fun stopListeningOnly() {
         stopCurrentListening()
+        HomeVoiceState.setRuntimeState(context, "Escucha detenida", "Vosk no está escuchando", false)
         onStatus("Escucha detenida.")
     }
 
@@ -230,6 +241,8 @@ class HomeVoiceVoskEngine(
         val text = extractText(hypothesis, "partial")
         if (text.isBlank()) return
 
+        Log.d(TAG, "[RECOGNITION][VOSK][PARTIAL][mode=$mode] $text")
+
         when (mode) {
             Mode.WAKE -> {
                 // Do not wake on partial results. Partials cause too many false activations
@@ -251,6 +264,9 @@ class HomeVoiceVoskEngine(
         val text = extractText(hypothesis, "text")
         if (text.isBlank()) return
 
+        Log.d(TAG, "[RECOGNITION][VOSK][RESULT][mode=$mode] $text")
+        HomeVoiceState.appendRuntimeEvent(context, "Vosk resultado", "${mode.name}: ${text.take(100)}")
+
         when (mode) {
             Mode.WAKE -> handleWakeText(text)
             Mode.COMMAND -> {
@@ -265,7 +281,10 @@ class HomeVoiceVoskEngine(
 
     override fun onFinalResult(hypothesis: String) {
         val text = extractText(hypothesis, "text")
-        Log.d(TAG, "Final result: $text")
+        Log.d(TAG, "[RECOGNITION][VOSK][FINAL][mode=$mode] $text")
+        if (text.isNotBlank()) {
+            HomeVoiceState.appendRuntimeEvent(context, "Vosk final", "${mode.name}: ${text.take(100)}")
+        }
 
         when (mode) {
             Mode.WAKE -> {
@@ -318,9 +337,19 @@ class HomeVoiceVoskEngine(
             }
         }
 
+        val silenceDelayMs = HomeVoiceConfig.getCommandSilenceDelayMs(context).toLong()
+        HomeVoiceState.setRuntimeTimer(
+            context = context,
+            timerName = "#6 Vosk: silencio para cerrar comando",
+            timerEndMs = System.currentTimeMillis() + silenceDelayMs,
+            title = "Escuchando comando",
+            detail = "Vosk detectó habla; esperando silencio para cerrar",
+            listening = true
+        )
+
         mainHandler.postDelayed(
             finishCommandRunnable!!,
-            HomeVoiceConfig.getCommandSilenceDelayMs(context).toLong()
+            silenceDelayMs
         )
     }
 
@@ -335,7 +364,8 @@ class HomeVoiceVoskEngine(
             return
         }
 
-        Log.d(TAG, "Command selected: $command")
+        HomeVoiceState.setRuntimeState(context, "Comando detectado", command, false)
+        Log.d(TAG, "[RECOGNITION][VOSK][COMMAND_SELECTED] $command")
         onCommand(command)
     }
 
@@ -368,6 +398,12 @@ class HomeVoiceVoskEngine(
 
             return
         }
+
+        Log.d(
+            TAG,
+            "[RECOGNITION][VOSK][WAKE_REJECTED] text=$normalized sensitivity=$sensitivity allowWakeWithCommand=$allowWakeWithCommand phrases=$wakePhrases"
+        )
+        HomeVoiceState.appendRuntimeEvent(context, "Wake rechazado", normalized.take(100))
     }
 
     private fun findWakeTrailingCommand(
@@ -441,7 +477,7 @@ class HomeVoiceVoskEngine(
 
         if (newWords > currentWords || clean.length > bestCommandCandidate.length) {
             bestCommandCandidate = clean
-            Log.d(TAG, "Best command candidate: $bestCommandCandidate")
+            Log.d(TAG, "[RECOGNITION][VOSK][BEST_COMMAND_CANDIDATE] $bestCommandCandidate")
         }
     }
 

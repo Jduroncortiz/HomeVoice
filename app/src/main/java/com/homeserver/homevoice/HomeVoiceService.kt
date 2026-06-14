@@ -28,6 +28,9 @@ class HomeVoiceService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val TAG = "HomeVoiceService"
         private const val FOLLOW_UP_WINDOW_MS = 5000L
+        private const val ANDROID_MIC_HANDOFF_GUARD_MS = 150L
+        private const val ESTIMATED_DIME_DURATION_MS = 850L
+        private const val ANDROID_DIME_PREARM_OFFSET_MS = 0L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -36,10 +39,13 @@ class HomeVoiceService : Service() {
     private var voskEngine: HomeVoiceVoskEngine? = null
     private var speechRecognizer: HomeVoiceSpeechRecognizer? = null
     private var ambientMonitor: HomeVoiceAmbientMonitor? = null
+    private var voicePhrasesWebSocketClient: HomeVoiceVoicePhrasesWebSocketClient? = null
     private var audioRouter: HomeVoiceAudioRouter? = null
+    private var v2AudioPipeline: HomeVoiceV2AudioPipeline? = null
 
     private var useBluetoothAudio = false
     private var serviceMode = HomeVoiceConfig.SERVICE_MODE_MANUAL
+    private var remoteVoiceEnabled = true
     private var voiceActive = false
     private var nightStatus = "Manual"
     private var ambientProfile = HomeVoiceConfig.AMBIENT_PROFILE_QUIET
@@ -54,6 +60,8 @@ class HomeVoiceService : Service() {
     private var followUpTimeoutRunnable: Runnable? = null
     private var followUpDeadlineMs = 0L
     private var suppressNextAndroidSpeechError = false
+    private var androidStartRunnable: Runnable? = null
+    private var androidPrearmedForDime = false
 
     private val retryPrompts = listOf(
         "Perdón, ¿puedes repetir eso?",
@@ -123,6 +131,16 @@ class HomeVoiceService : Service() {
         audioRouter = HomeVoiceAudioRouter(this)
         speaker = HomeVoiceSpeaker(this)
 
+        v2AudioPipeline = HomeVoiceV2AudioPipeline(
+            context = applicationContext,
+            onRuntimeState = { title, detail, listening ->
+                mainHandler.post { runtimeState(title, detail, listening) }
+            },
+            onEvent = { title, detail ->
+                mainHandler.post { HomeVoiceState.appendRuntimeEvent(this, title, detail) }
+            }
+        )
+
         ambientMonitor = HomeVoiceAmbientMonitor(
             context = applicationContext,
             onAmbientChanged = { profile, dbfs ->
@@ -139,6 +157,26 @@ class HomeVoiceService : Service() {
             }
         )
 
+        voicePhrasesWebSocketClient = HomeVoiceVoicePhrasesWebSocketClient(
+            serverUrlProvider = { HomeVoiceConfig.getServerUrl(this) },
+            deviceIdProvider = { HomeVoiceConfig.getDeviceName(this).ifBlank { "HomeVoice" } },
+            serviceEnabledProvider = { HomeVoiceConfig.getRemoteVoiceEnabled(this) },
+            onRemoteServiceCommand = { enabled, source ->
+                mainHandler.post {
+                    handleRemoteVoiceServiceCommand(enabled, source)
+                }
+            },
+            onSnapshot = { snapshot ->
+                mainHandler.post {
+                    applyVoicePhrasesSnapshot(snapshot, "websocket")
+                }
+            },
+            onStatus = { message ->
+                Log.d(TAG, message)
+                HomeVoiceState.appendRuntimeEvent(this, "Frases servidor", message.take(120))
+            }
+        )
+
         speechRecognizer = HomeVoiceSpeechRecognizer(
             context = applicationContext,
             onStatus = { message ->
@@ -146,7 +184,28 @@ class HomeVoiceService : Service() {
             },
             onTextRecognized = { text ->
                 mainHandler.post {
-                    handleRecognizedCommand(text)
+                    val cleaned = stripDimePromptEcho(text)
+                    Log.d(TAG, "[RECOGNITION][SERVICE][ANDROID_RAW] $text")
+                    if (cleaned != normalize(text)) {
+                        Log.d(TAG, "[RECOGNITION][SERVICE][ANDROID_PROMPT_ECHO_STRIPPED] raw=$text cleaned=$cleaned")
+                        HomeVoiceState.appendRuntimeEvent(this, "Android quitó eco", "raw=${text.take(60)} → ${cleaned.take(60)}")
+                    }
+
+                    HomeVoiceState.appendRuntimeEvent(this, "Android texto", text.take(120))
+
+                    if (cleaned.isBlank()) {
+                        Log.d(TAG, "[RECOGNITION][SERVICE][ANDROID_PROMPT_ONLY] raw=$text · reopen command capture without counting failure")
+                        HomeVoiceState.appendRuntimeEvent(this, "Android solo oyó Dime", "Reabriendo escucha sin reintento")
+                        mainHandler.postDelayed({
+                            if (voiceActive) {
+                                startCommandCapture()
+                            }
+                        }, 100L)
+                        return@post
+                    }
+
+                    androidPrearmedForDime = false
+                    handleRecognizedCommand(cleaned)
                 }
             },
             onErrorMessage = { message ->
@@ -168,6 +227,23 @@ class HomeVoiceService : Service() {
             context = applicationContext,
             onStatus = { message ->
                 Log.d(TAG, "Vosk status: $message")
+                mainHandler.post {
+                    if (voiceActive && !inInteractiveSession) {
+                        if (message.contains("Escuchando", ignoreCase = true)) {
+                            runtimeState(
+                                title = "Escuchando activación",
+                                detail = message,
+                                listening = true
+                            )
+                        } else if (message.contains("Cargando", ignoreCase = true) || message.contains("modelo", ignoreCase = true)) {
+                            runtimeState(
+                                title = "Cargando escucha",
+                                detail = message,
+                                listening = false
+                            )
+                        }
+                    }
+                }
             },
             onWakeDetected = { trailingCommand ->
                 mainHandler.post {
@@ -180,13 +256,16 @@ class HomeVoiceService : Service() {
                         Log.d(TAG, "Wake detected. Asking for command.")
                         speakDimeThenStartListening()
                     } else {
-                        Log.d(TAG, "Wake with trailing command: $trailingCommand")
+                        Log.d(TAG, "[RECOGNITION][SERVICE][WAKE_TRAILING_COMMAND] $trailingCommand")
+                        HomeVoiceState.appendRuntimeEvent(this, "Wake + comando", trailingCommand.take(120))
                         handleRecognizedCommand(trailingCommand)
                     }
                 }
             },
             onCommand = { command ->
                 mainHandler.post {
+                    Log.d(TAG, "[RECOGNITION][SERVICE][VOSK_COMMAND_RAW] $command")
+                    HomeVoiceState.appendRuntimeEvent(this, "Vosk comando", command.take(120))
                     handleRecognizedCommand(command)
                 }
             },
@@ -208,10 +287,13 @@ class HomeVoiceService : Service() {
         Log.d(TAG, "onStartCommand()")
 
         serviceMode = HomeVoiceConfig.getServiceMode(this)
+        remoteVoiceEnabled = HomeVoiceConfig.getRemoteVoiceEnabled(this)
 
         applyBestAvailableAudioRoute(restartWakeIfChanged = false)
         startAudioRouteController()
         startAmbientMonitor()
+        refreshVoicePhrasesFromServer("service_start")
+        startVoicePhrasesWebSocket()
 
         val notification = buildNotification()
 
@@ -226,9 +308,15 @@ class HomeVoiceService : Service() {
         }
 
         HomeVoiceState.setServiceRunning(this, true)
+        HomeVoiceState.clearRuntimeEventLog(this)
+        runtimeState("Servicio iniciado", "Preparando HomeVoice", false)
         Log.d(TAG, "startForeground() called")
 
-        if (serviceMode == HomeVoiceConfig.SERVICE_MODE_AUTO) {
+        if (!remoteVoiceEnabled) {
+            stopAutoController()
+            nightStatus = "Control remoto: OFF"
+            stopVoiceListeningOnly("remote switch is OFF")
+        } else if (serviceMode == HomeVoiceConfig.SERVICE_MODE_AUTO) {
             startAutoController()
         } else {
             stopAutoController()
@@ -247,6 +335,10 @@ class HomeVoiceService : Service() {
         stopAutoController()
         stopAudioRouteController()
         stopAmbientMonitor()
+        stopVoicePhrasesWebSocket()
+
+        v2AudioPipeline?.shutdown()
+        v2AudioPipeline = null
 
         voskEngine?.shutdown()
         voskEngine = null
@@ -261,6 +353,7 @@ class HomeVoiceService : Service() {
         audioRouter = null
 
         HomeVoiceState.setServiceRunning(this, false)
+        HomeVoiceState.setRuntimeState(this, "Servicio detenido", "HomeVoice no está escuchando", false)
 
         super.onDestroy()
     }
@@ -272,6 +365,82 @@ class HomeVoiceService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? {
         return null
+    }
+
+    private fun refreshVoicePhrasesFromServer(reason: String) {
+        val cleanUrl = HomeVoiceConfig.getServerUrl(this).trim()
+        val cleanToken = HomeVoiceConfig.getToken(this).trim()
+
+        if (cleanUrl.isBlank() || cleanToken.isBlank()) {
+            Log.w(TAG, "Cannot sync voice phrases: missing server URL or token")
+            HomeVoiceState.appendRuntimeEvent(this, "Frases servidor", "No sincronizo: falta URL o token")
+            return
+        }
+
+        Thread {
+            try {
+                val snapshot = HomeVoiceApiClient.fetchVoicePhrasesSnapshot(
+                    serverUrl = cleanUrl,
+                    token = cleanToken
+                )
+
+                mainHandler.post {
+                    applyVoicePhrasesSnapshot(snapshot, reason)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to fetch voice phrases from server", e)
+                mainHandler.post {
+                    HomeVoiceState.appendRuntimeEvent(
+                        this,
+                        "Frases servidor",
+                        "Error descargando frases: ${e.message ?: "desconocido"}"
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun applyVoicePhrasesSnapshot(snapshot: org.json.JSONObject, source: String) {
+        val saved = HomeVoiceRemotePhrases.saveSnapshot(this, snapshot)
+        if (!saved) return
+
+        val info = HomeVoiceRemotePhrases.getSnapshotInfo(this)
+        val message = "${info.phraseCount} frases, ${info.fuzzyPhraseCount} fuzzy, v=${info.version.ifBlank { "-" }} ($source)"
+        Log.d(TAG, "[RECOGNITION][REMOTE_PHRASES][SYNC] $message")
+        HomeVoiceState.appendRuntimeEvent(this, "Frases servidor", message.take(120))
+    }
+
+    private fun startVoicePhrasesWebSocket() {
+        voicePhrasesWebSocketClient?.start()
+    }
+
+    private fun stopVoicePhrasesWebSocket() {
+        voicePhrasesWebSocketClient?.stop()
+    }
+
+    private fun handleRemoteVoiceServiceCommand(enabled: Boolean, source: String) {
+        remoteVoiceEnabled = enabled
+        HomeVoiceConfig.saveRemoteVoiceEnabled(this, enabled)
+        HomeVoiceState.appendRuntimeEvent(
+            this,
+            "Control remoto",
+            if (enabled) "Servidor pidió ON ($source)" else "Servidor pidió OFF ($source)"
+        )
+        Log.d(TAG, "[REMOTE_CONTROL][HOMEVOICE] applying enabled=$enabled source=$source")
+
+        if (!enabled) {
+            stopAutoController()
+            nightStatus = "Control remoto: OFF"
+            stopVoiceListeningOnly("remote command OFF")
+            return
+        }
+
+        if (serviceMode == HomeVoiceConfig.SERVICE_MODE_AUTO) {
+            startAutoController()
+        } else {
+            nightStatus = "Manual"
+            ensureVoiceListeningActive("remote command ON")
+        }
     }
 
     private fun applyBestAvailableAudioRoute(restartWakeIfChanged: Boolean = true) {
@@ -358,6 +527,25 @@ class HomeVoiceService : Service() {
 
         inInteractiveSession = false
         stopAndroidCommandRecognizerQuietly()
+
+        if (usesV2Engine()) {
+            voskEngine?.stopListeningOnly()
+            runtimeState(
+                title = "HomeVoice 2.0: preparando pipeline",
+                detail = "AudioRecord único + ring buffer. Wake/ASR reales se conectarán en las siguientes iteraciones.",
+                listening = true
+            )
+            Log.d(TAG, "Starting HomeVoice 2.0 pipeline. reason=$reason ambient=$ambientProfile dbfs=$ambientDbfs")
+            v2AudioPipeline?.start(reason)
+            return
+        }
+
+        v2AudioPipeline?.stop("legacy wake requested")
+        runtimeState(
+            title = "Escuchando activación",
+            detail = "Perfil ambiente: $ambientProfile · ${ambientDbfs.toInt()} dBFS",
+            listening = true
+        )
         Log.d(TAG, "Starting wake listening. reason=$reason ambient=$ambientProfile dbfs=$ambientDbfs")
         voskEngine?.startWakeListening()
     }
@@ -398,6 +586,12 @@ class HomeVoiceService : Service() {
                     if (serviceMode != HomeVoiceConfig.SERVICE_MODE_AUTO) {
                         return@post
                     }
+                    if (!remoteVoiceEnabled) {
+                        nightStatus = "Control remoto: OFF"
+                        stopVoiceListeningOnly("remote switch is OFF")
+                        updateNotification()
+                        return@post
+                    }
 
                     nightStatus = if (!state.enabled) {
                         "Auto: modo noche desactivado; escucha activa"
@@ -430,6 +624,11 @@ class HomeVoiceService : Service() {
     }
 
     private fun ensureVoiceListeningActive(reason: String) {
+        if (!remoteVoiceEnabled) {
+            Log.d(TAG, "Not activating voice listener because remoteVoiceEnabled=false. reason=$reason")
+            stopVoiceListeningOnly("remote switch is OFF")
+            return
+        }
         if (!voiceActive) {
             Log.d(TAG, "Activating voice listener: $reason")
             voiceActive = true
@@ -437,9 +636,24 @@ class HomeVoiceService : Service() {
             cancelFollowUpWindow()
             retryCount = 0
             waitingForGeminiQuestion = false
-            voskEngine?.initializeAndStart()
+            if (usesV2Engine()) {
+                runtimeState("HomeVoice 2.0: cargando pipeline", "Inicializando AudioRecord continuo", false)
+                voskEngine?.stopListeningOnly()
+                v2AudioPipeline?.start("voice activated: $reason")
+            } else {
+                v2AudioPipeline?.stop("legacy engine selected")
+                runtimeState("Cargando escucha", "Inicializando Vosk / wake", false)
+                voskEngine?.initializeAndStart()
+            }
         } else {
             Log.d(TAG, "Voice listener already active: $reason")
+            if (usesV2Engine() && v2AudioPipeline?.isRunning() != true) {
+                voskEngine?.stopListeningOnly()
+                v2AudioPipeline?.start("voice already active, V2 selected: $reason")
+            } else if (!usesV2Engine() && v2AudioPipeline?.isRunning() == true) {
+                v2AudioPipeline?.stop("legacy engine selected while active")
+                voskEngine?.initializeAndStart()
+            }
         }
         updateNotification()
     }
@@ -452,12 +666,21 @@ class HomeVoiceService : Service() {
         retryCount = 0
         waitingForGeminiQuestion = false
         stopAndroidCommandRecognizerQuietly()
+        v2AudioPipeline?.stop(reason)
         voskEngine?.stopListeningOnly()
+        runtimeState("Escucha pausada", reason, false)
         updateNotification()
     }
 
     private fun returnToWakeWhenAllowed(delayMs: Long) {
         cancelFollowUpWindow()
+        runtimeTimer(
+            title = "Volviendo a modo espera",
+            detail = "Retorno automático a activación",
+            listening = false,
+            timerName = "Retorno a wake",
+            delayMs = delayMs
+        )
 
         mainHandler.postDelayed({
             if (voiceActive) {
@@ -471,11 +694,150 @@ class HomeVoiceService : Service() {
 
     private fun stopAndroidCommandRecognizerQuietly() {
         suppressNextAndroidSpeechError = true
+        androidStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        androidStartRunnable = null
         speechRecognizer?.cancelListening()
+        androidPrearmedForDime = false
+    }
+
+    private fun startAndroidCommandRecognizerAfterMicGuard(
+        languageTag: String,
+        detail: String,
+        earlyNoMatchProtectUntilMs: Long = 0L,
+        earlyNoMatchProtectLabel: String = ""
+    ) {
+        androidStartRunnable?.let { mainHandler.removeCallbacks(it) }
+
+        val protectedRemaining = (earlyNoMatchProtectUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        runtimeTimer(
+            title = "Preparando escucha Android",
+            detail = "$detail · guardia micrófono ${ANDROID_MIC_HANDOFF_GUARD_MS}ms · protección anti-cierre ${protectedRemaining}ms",
+            listening = false,
+            timerName = "Guardia micrófono antes de Android",
+            delayMs = ANDROID_MIC_HANDOFF_GUARD_MS
+        )
+
+        androidStartRunnable = Runnable {
+            androidStartRunnable = null
+            if (!voiceActive) {
+                Log.d(TAG, "Not starting Android recognizer because voiceActive=false")
+                return@Runnable
+            }
+
+            runtimeState(
+                title = "Escuchando comando",
+                detail = "Android avanzado · idioma $languageTag",
+                listening = true
+            )
+            suppressNextAndroidSpeechError = false
+            val remaining = (earlyNoMatchProtectUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            Log.d(TAG, "[RECOGNITION][SERVICE][ANDROID_START_AFTER_GUARD] language=$languageTag protectRemainingMs=$remaining label=$earlyNoMatchProtectLabel")
+            speechRecognizer?.startListening(
+                languageTag = languageTag,
+                earlyNoMatchProtectUntilMs = earlyNoMatchProtectUntilMs,
+                earlyNoMatchProtectLabel = earlyNoMatchProtectLabel
+            )
+        }
+
+        mainHandler.postDelayed(androidStartRunnable!!, ANDROID_MIC_HANDOFF_GUARD_MS)
+    }
+
+    private fun runtimeState(
+        title: String,
+        detail: String = "",
+        listening: Boolean = false,
+        timerName: String = "",
+        delayMs: Long = 0L
+    ) {
+        val endMs = if (delayMs > 0L) System.currentTimeMillis() + delayMs else 0L
+        HomeVoiceState.setRuntimeState(
+            context = this,
+            title = title,
+            detail = detail,
+            listening = listening,
+            timerName = timerName,
+            timerEndMs = endMs
+        )
+    }
+
+    private fun runtimeTimer(
+        title: String,
+        detail: String,
+        listening: Boolean,
+        timerName: String,
+        delayMs: Long
+    ) {
+        HomeVoiceState.setRuntimeState(
+            context = this,
+            title = title,
+            detail = detail,
+            listening = listening,
+            timerName = timerName,
+            timerEndMs = System.currentTimeMillis() + delayMs
+        )
     }
 
     private fun commandRecognitionUsesAndroid(): Boolean {
         return HomeVoiceConfig.getCommandRecognitionMode(this) == HomeVoiceConfig.COMMAND_RECOGNITION_ANDROID
+    }
+
+    private fun usesV2Engine(): Boolean {
+        return HomeVoiceConfig.getEngineMode(this) == HomeVoiceConfig.ENGINE_MODE_V2_EXPERIMENTAL
+    }
+
+    private fun startAndroidCommandRecognizerPrearmedForDime(
+        languageTag: String,
+        routeLabel: String,
+        postDimeTargetMs: Long
+    ) {
+        if (!voiceActive) {
+            Log.d(TAG, "Not prearming Android recognizer because voiceActive=false")
+            return
+        }
+
+        inInteractiveSession = true
+        androidPrearmedForDime = true
+        voskEngine?.stopListeningOnly()
+
+        val initialProtectUntilMs = System.currentTimeMillis() + ESTIMATED_DIME_DURATION_MS + postDimeTargetMs
+        runtimeState(
+            title = "Android prearmado",
+            detail = "$routeLabel · micrófono durante “Dime”; no acepto cierre temprano hasta Dime + ${postDimeTargetMs}ms",
+            listening = true
+        )
+
+        Log.d(TAG, "[RECOGNITION][SERVICE][ANDROID_PREARM_DURING_DIME] language=$languageTag route=$routeLabel postDimeTargetMs=$postDimeTargetMs initialProtectForMs=${ESTIMATED_DIME_DURATION_MS + postDimeTargetMs}")
+        startAndroidCommandRecognizerAfterMicGuard(
+            languageTag = languageTag,
+            detail = "$routeLabel · prearmado durante “Dime” para compensar la latencia READY",
+            earlyNoMatchProtectUntilMs = initialProtectUntilMs,
+            earlyNoMatchProtectLabel = "$routeLabel: Dime + #1/#3"
+        )
+    }
+
+    private fun stripDimePromptEcho(raw: String): String {
+        val text = normalize(raw)
+        if (text.isBlank()) return ""
+
+        val promptPatterns = listOf(
+            Regex("^(dime el comando|dime comando|di me|dime)\\b\\s*"),
+            Regex("^(time|tiene|dimen|dimee)\\b\\s*")
+        )
+
+        var cleaned = text
+        var changed: Boolean
+        do {
+            changed = false
+            for (pattern in promptPatterns) {
+                val next = cleaned.replace(pattern, "").trim()
+                if (next != cleaned) {
+                    cleaned = next
+                    changed = true
+                }
+            }
+        } while (changed)
+
+        return cleaned
     }
 
     private fun startCommandCapture() {
@@ -488,15 +850,41 @@ class HomeVoiceService : Service() {
 
         if (commandRecognitionUsesAndroid()) {
             val languageTag = HomeVoiceConfig.getSpeechLanguageTag(this)
-            Log.d(TAG, "Starting Android command recognizer with language=$languageTag")
-            suppressNextAndroidSpeechError = false
+            Log.d(TAG, "[RECOGNITION][SERVICE][START_COMMAND_CAPTURE] engine=android language=$languageTag")
             voskEngine?.stopListeningOnly()
-            speechRecognizer?.startListening(languageTag)
+            startAndroidCommandRecognizerAfterMicGuard(
+                languageTag = languageTag,
+                detail = "Android avanzado · Vosk liberado antes de abrir SpeechRecognizer"
+            )
         } else {
-            Log.d(TAG, "Starting Vosk command recognizer")
+            Log.d(TAG, "[RECOGNITION][SERVICE][START_COMMAND_CAPTURE] engine=vosk")
+            runtimeTimer(
+                title = "Escuchando comando",
+                detail = "Vosk offline · límite máximo de escucha",
+                listening = true,
+                timerName = "#7 Vosk: máximo escuchando comando",
+                delayMs = HomeVoiceConfig.getCommandMaxWaitMs(this).toLong()
+            )
             stopAndroidCommandRecognizerQuietly()
             voskEngine?.startCommandListening()
         }
+    }
+
+    private fun startCommandCaptureAfterPostResponseDelay() {
+        val delayMs = HomeVoiceConfig.getPostResponseListenDelayMs(this).toLong()
+        runtimeTimer(
+            title = "Esperando antes de escuchar",
+            detail = "Margen corto tras respuesta antes de capturar comando",
+            listening = false,
+            timerName = "#11 Tras respuesta: margen antes de escuchar",
+            delayMs = delayMs
+        )
+
+        mainHandler.postDelayed({
+            if (voiceActive) {
+                startCommandCapture()
+            }
+        }, delayMs)
     }
 
     private fun cancelFollowUpWindow() {
@@ -513,9 +901,17 @@ class HomeVoiceService : Service() {
         }
 
         speakForCurrentRoute(text) {
-            mainHandler.post {
+            val delayMs = HomeVoiceConfig.getPostResponseListenDelayMs(this).toLong()
+            runtimeTimer(
+                title = "Esperando antes del follow-up",
+                detail = "Margen corto tras respuesta antes de escuchar otra interacción",
+                listening = false,
+                timerName = "#11 Tras respuesta: margen antes de escuchar",
+                delayMs = delayMs
+            )
+            mainHandler.postDelayed({
                 startFollowUpListeningWindow()
-            }
+            }, delayMs)
         }
     }
 
@@ -533,7 +929,15 @@ class HomeVoiceService : Service() {
         inInteractiveSession = true
         retryCount = 0
         waitingForGeminiQuestion = false
-        followUpDeadlineMs = System.currentTimeMillis() + HomeVoiceConfig.getFollowUpWindowMs(this).toLong()
+        val followUpMs = HomeVoiceConfig.getFollowUpWindowMs(this).toLong()
+        followUpDeadlineMs = System.currentTimeMillis() + followUpMs
+        runtimeTimer(
+            title = "Follow-up activo",
+            detail = "Escuchando otra orden, pregunta, gracias o cierre",
+            listening = true,
+            timerName = "#10 Follow-up: esperar otra interacción",
+            delayMs = followUpMs
+        )
 
         startCommandCapture()
 
@@ -546,6 +950,7 @@ class HomeVoiceService : Service() {
                 waitingForGeminiQuestion = false
 
                 if (voiceActive) {
+                    runtimeState("Follow-up terminado", "Sin interacción; volviendo a activación", false)
                     startWakeListeningNow("follow-up expired")
                 }
             }
@@ -564,7 +969,8 @@ class HomeVoiceService : Service() {
         inInteractiveSession = true
         cancelFollowUpWindow()
 
-        Log.d(TAG, "Recognized command for handling: $cleanCommand")
+        Log.d(TAG, "[RECOGNITION][SERVICE][HANDLE_COMMAND] raw=$command clean=$cleanCommand wasFollowUp=$wasFollowUp engine=${HomeVoiceConfig.getCommandRecognitionMode(this)}")
+        HomeVoiceState.appendRuntimeEvent(this, "Procesando texto", cleanCommand.take(120))
 
         if (wasFollowUp && isFollowUpEndCommand(cleanCommand)) {
             handleFollowUpFinished()
@@ -595,13 +1001,9 @@ class HomeVoiceService : Service() {
 
         if (isGeminiQuestionModeTrigger(cleanCommand)) {
             waitingForGeminiQuestion = true
-            speakForCurrentRoute("Claro, ¿qué quieres preguntar?")
-
-            mainHandler.postDelayed({
-                if (voiceActive) {
-                    startCommandCapture()
-                }
-            }, if (useBluetoothAudio) 3600L else 1800L)
+            speakForCurrentRoute("Claro, ¿qué quieres preguntar?") {
+                startCommandCaptureAfterPostResponseDelay()
+            }
 
             return
         }
@@ -611,7 +1013,27 @@ class HomeVoiceService : Service() {
             return
         }
 
-        sendCommandToServer(cleanCommand)
+        val fuzzyResult = HomeVoiceFuzzyMatcher.correctIfSimilar(this, cleanCommand)
+        val commandForServer = fuzzyResult.canonical
+
+        if (fuzzyResult.matched) {
+            Log.d(
+                TAG,
+                "[RECOGNITION][FUZZY][MATCH] ${fuzzyResult.original} -> ${fuzzyResult.canonical} score=${fuzzyResult.scorePercent}%"
+            )
+            HomeVoiceState.appendRuntimeEvent(
+                this,
+                "Corrección similitud",
+                "${fuzzyResult.original} → ${fuzzyResult.canonical} (${fuzzyResult.scorePercent}%)"
+            )
+        } else {
+            Log.d(
+                TAG,
+                "[RECOGNITION][FUZZY][NO_MATCH] ${fuzzyResult.original} bestScore=${fuzzyResult.scorePercent}%"
+            )
+        }
+
+        sendCommandToServer(commandForServer)
     }
 
     private fun handleCommandNotUnderstood() {
@@ -634,6 +1056,7 @@ class HomeVoiceService : Service() {
                 waitingForGeminiQuestion = false
 
                 if (voiceActive) {
+                    runtimeState("Follow-up terminado", "Sin interacción; volviendo a activación", false)
                     startWakeListeningNow("follow-up expired")
                 }
             }
@@ -656,19 +1079,26 @@ class HomeVoiceService : Service() {
         }
 
         val phrase = retryPrompts.random()
-        speakForCurrentRoute(phrase)
-
-        val delay = if (useBluetoothAudio) {
-            HomeVoiceConfig.getRetryBluetoothListenDelayMs(this).toLong()
-        } else {
-            HomeVoiceConfig.getRetryPhoneListenDelayMs(this).toLong()
-        }
-
-        mainHandler.postDelayed({
-            if (voiceActive) {
-                startCommandCapture()
+        speakForCurrentRoute(phrase) {
+            val retryDelay = if (useBluetoothAudio) {
+                HomeVoiceConfig.getRetryBluetoothListenDelayMs(this).toLong()
+            } else {
+                HomeVoiceConfig.getRetryPhoneListenDelayMs(this).toLong()
             }
-        }, delay)
+
+            runtimeTimer(
+                title = "Reintento pendiente",
+                detail = "La app acaba de pedir que repitas",
+                listening = false,
+                timerName = if (useBluetoothAudio) "#9 Reintento Bluetooth: tras terminar respuesta" else "#8 Reintento Samsung: tras terminar respuesta",
+                delayMs = retryDelay
+            )
+            mainHandler.postDelayed({
+                if (voiceActive) {
+                    startCommandCapture()
+                }
+            }, retryDelay)
+        }
     }
 
     private fun handleUserCancelled() {
@@ -687,7 +1117,7 @@ class HomeVoiceService : Service() {
     private fun sendCommandToServer(command: String) {
         val cleanUrl = HomeVoiceConfig.getServerUrl(this).trim()
         val cleanToken = HomeVoiceConfig.getToken(this).trim()
-        val cleanDeviceName = HomeVoiceConfig.getDeviceName(this).trim().ifBlank { "A32" }
+        val cleanDeviceName = HomeVoiceConfig.getDeviceName(this).trim().ifBlank { "HomeVoice" }
         val cleanCommand = command.trim()
 
         if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanCommand.isBlank()) {
@@ -696,6 +1126,7 @@ class HomeVoiceService : Service() {
             return
         }
 
+        runtimeState("Procesando comando", "Enviando al servidor: $cleanCommand", false)
         Log.d(TAG, "Sending command to server: $cleanCommand")
 
         Thread {
@@ -1006,13 +1437,9 @@ class HomeVoiceService : Service() {
 
         if (cleanQuestion.isBlank()) {
             waitingForGeminiQuestion = true
-            speakForCurrentRoute("No he oído la pregunta. Repítela, por favor.")
-
-            mainHandler.postDelayed({
-                if (voiceActive) {
-                    startCommandCapture()
-                }
-            }, if (useBluetoothAudio) 3600L else 1800L)
+            speakForCurrentRoute("No he oído la pregunta. Repítela, por favor.") {
+                startCommandCaptureAfterPostResponseDelay()
+            }
 
             return
         }
@@ -1065,17 +1492,14 @@ class HomeVoiceService : Service() {
 
         if (question.isBlank()) {
             waitingForGeminiQuestion = true
-            speakForCurrentRoute("¿Qué quieres que pregunte?")
-
-            mainHandler.postDelayed({
-                if (voiceActive) {
-                    startCommandCapture()
-                }
-            }, if (useBluetoothAudio) 3600L else 2200L)
+            speakForCurrentRoute("¿Qué quieres que pregunte?") {
+                startCommandCaptureAfterPostResponseDelay()
+            }
 
             return
         }
 
+        runtimeState("Consultando Gemini", question, false)
         Log.d(TAG, "Asking Gemini directly from app: $question")
         speakForCurrentRoute("Un momento.")
 
@@ -1133,31 +1557,158 @@ class HomeVoiceService : Service() {
     }
 
     private fun speakDimeThenStartListening() {
+        if (commandRecognitionUsesAndroid()) {
+            val languageTag = HomeVoiceConfig.getSpeechLanguageTag(this)
+            if (useBluetoothAudio) {
+                val speakDelay = HomeVoiceConfig.getBluetoothDimeSpeakDelayMs(this).toLong()
+                val warmupMs = HomeVoiceConfig.getBluetoothWarmupMs(this).toLong()
+                val listenDelay = HomeVoiceConfig.getBluetoothDimeListenDelayMs(this).toLong()
+
+                runtimeTimer(
+                    title = "Preparando Bluetooth",
+                    detail = "Warmup silencioso antes de decir “Dime”",
+                    listening = false,
+                    timerName = "#5 Bluetooth: warmup silencioso",
+                    delayMs = warmupMs
+                )
+
+                warmUpBluetoothAudio {
+                    runtimeTimer(
+                        title = "Esperando para decir “Dime”",
+                        detail = "Bluetooth: margen después del warmup",
+                        listening = false,
+                        timerName = "#2 Bluetooth: decir “Dime” tras warmup",
+                        delayMs = speakDelay
+                    )
+
+                    mainHandler.postDelayed({
+                        runtimeState(
+                            title = "Diciendo “Dime” + Android prearmado",
+                            detail = "Bluetooth: Android se abre durante “Dime”; espera objetivo tras Dime ≈ 100 ms",
+                            listening = true
+                        )
+
+                        mainHandler.postDelayed({
+                            if (voiceActive) {
+                                startAndroidCommandRecognizerPrearmedForDime(languageTag, "Bluetooth", listenDelay)
+                            }
+                        }, ANDROID_DIME_PREARM_OFFSET_MS)
+
+                        speaker?.speak("Dime.") {
+                            speechRecognizer?.extendEarlyNoMatchProtection(
+                                untilMs = System.currentTimeMillis() + listenDelay,
+                                label = "Bluetooth: tras fin real de Dime + #3"
+                            )
+                            Log.d(TAG, "[RECOGNITION][SERVICE][DIME_FINISHED] route=Bluetooth protectExtraMs=$listenDelay")
+                            runtimeTimer(
+                                title = "Puedes hablar ya",
+                                detail = "Bluetooth: Android debería estar prearmado; margen visual tras “Dime”",
+                                listening = true,
+                                timerName = "#3 Bluetooth: objetivo tras “Dime”",
+                                delayMs = listenDelay
+                            )
+                        }
+                    }, speakDelay)
+                }
+            } else {
+                val listenDelay = HomeVoiceConfig.getPhoneDimeListenDelayMs(this).toLong()
+
+                runtimeState(
+                    title = "Diciendo “Dime” + Android prearmado",
+                    detail = "Samsung/audio local: Android se abre durante “Dime”; espera objetivo tras Dime ≈ 100 ms",
+                    listening = true
+                )
+
+                mainHandler.postDelayed({
+                    if (voiceActive) {
+                        startAndroidCommandRecognizerPrearmedForDime(languageTag, "Samsung/audio local", listenDelay)
+                    }
+                }, ANDROID_DIME_PREARM_OFFSET_MS)
+
+                speaker?.speak("Dime.") {
+                    speechRecognizer?.extendEarlyNoMatchProtection(
+                        untilMs = System.currentTimeMillis() + listenDelay,
+                        label = "Samsung/audio local: tras fin real de Dime + #1"
+                    )
+                    Log.d(TAG, "[RECOGNITION][SERVICE][DIME_FINISHED] route=Samsung/audio local protectExtraMs=$listenDelay")
+                    runtimeTimer(
+                        title = "Puedes hablar ya",
+                        detail = "Samsung/audio local: Android debería estar prearmado; margen visual tras “Dime”",
+                        listening = true,
+                        timerName = "#1 Samsung: objetivo tras “Dime”",
+                        delayMs = listenDelay
+                    )
+                }
+            }
+            return
+        }
+
         if (useBluetoothAudio) {
             val speakDelay = HomeVoiceConfig.getBluetoothDimeSpeakDelayMs(this).toLong()
             val listenDelay = HomeVoiceConfig.getBluetoothDimeListenDelayMs(this).toLong()
+            val warmupMs = HomeVoiceConfig.getBluetoothWarmupMs(this).toLong()
 
-            warmUpBluetoothAudio()
+            runtimeTimer(
+                title = "Preparando Bluetooth",
+                detail = "Warmup silencioso antes de decir “Dime”",
+                listening = false,
+                timerName = "#5 Bluetooth: warmup silencioso",
+                delayMs = warmupMs
+            )
 
-            mainHandler.postDelayed({
-                speaker?.speak("Dime.")
-            }, speakDelay)
+            warmUpBluetoothAudio {
+                runtimeTimer(
+                    title = "Esperando para decir “Dime”",
+                    detail = "Bluetooth: margen después del warmup",
+                    listening = false,
+                    timerName = "#2 Bluetooth: decir “Dime” tras warmup",
+                    delayMs = speakDelay
+                )
 
-            mainHandler.postDelayed({
-                if (voiceActive) {
-                    startCommandCapture()
-                }
-            }, listenDelay)
+                mainHandler.postDelayed({
+                    runtimeState(
+                        title = "Diciendo “Dime”",
+                        detail = "Bluetooth: TTS activo; “Dime” estimado 850 ms; todavía no escucha",
+                        listening = false
+                    )
+                    speaker?.speak("Dime.") {
+                        runtimeTimer(
+                            title = "Esperando tras “Dime”",
+                            detail = "Bluetooth: margen después de terminar “Dime”",
+                            listening = false,
+                            timerName = "#3 Bluetooth: escuchar tras “Dime”",
+                            delayMs = listenDelay
+                        )
+                        mainHandler.postDelayed({
+                            if (voiceActive) {
+                                startCommandCapture()
+                            }
+                        }, listenDelay)
+                    }
+                }, speakDelay)
+            }
         } else {
             val listenDelay = HomeVoiceConfig.getPhoneDimeListenDelayMs(this).toLong()
 
-            speaker?.speak("Dime.")
-
-            mainHandler.postDelayed({
-                if (voiceActive) {
-                    startCommandCapture()
-                }
-            }, listenDelay)
+            runtimeState(
+                title = "Diciendo “Dime”",
+                detail = "Samsung/audio local: TTS activo; “Dime” estimado 850 ms; todavía no escucha",
+                listening = false
+            )
+            speaker?.speak("Dime.") {
+                runtimeTimer(
+                    title = "Esperando tras “Dime”",
+                    detail = "Samsung/audio local: margen después de terminar “Dime”",
+                    listening = false,
+                    timerName = "#1 Samsung: escuchar tras “Dime”",
+                    delayMs = listenDelay
+                )
+                mainHandler.postDelayed({
+                    if (voiceActive) {
+                        startCommandCapture()
+                    }
+                }, listenDelay)
+            }
         }
     }
 
@@ -1169,22 +1720,40 @@ class HomeVoiceService : Service() {
 
         if (useBluetoothAudio) {
             val speakDelay = HomeVoiceConfig.getBluetoothSpeakDelayMs(this).toLong()
+            val warmupMs = HomeVoiceConfig.getBluetoothWarmupMs(this).toLong()
 
-            warmUpBluetoothAudio()
+            runtimeTimer(
+                title = "Preparando respuesta Bluetooth",
+                detail = "Warmup silencioso antes de hablar",
+                listening = false,
+                timerName = "#5 Bluetooth: warmup silencioso",
+                delayMs = warmupMs
+            )
 
-            mainHandler.postDelayed({
-                speaker?.speak(text) {
-                    onDone?.invoke()
-                }
-            }, speakDelay)
+            warmUpBluetoothAudio {
+                runtimeTimer(
+                    title = "Esperando para hablar",
+                    detail = "Bluetooth: margen después del warmup antes de respuesta",
+                    listening = false,
+                    timerName = "#4 Bluetooth: hablar respuesta tras warmup",
+                    delayMs = speakDelay
+                )
+                mainHandler.postDelayed({
+                    runtimeState("Hablando respuesta", text.take(80), false)
+                    speaker?.speak(text) {
+                        onDone?.invoke()
+                    }
+                }, speakDelay)
+            }
         } else {
+            runtimeState("Hablando respuesta", text.take(80), false)
             speaker?.speak(text) {
                 onDone?.invoke()
             }
         }
     }
 
-    private fun warmUpBluetoothAudio() {
+    private fun warmUpBluetoothAudio(onDone: (() -> Unit)? = null) {
         Thread {
             try {
                 val sampleRate = 16000
@@ -1222,6 +1791,10 @@ class HomeVoiceService : Service() {
                 Log.d(TAG, "Silent Bluetooth warmup completed")
             } catch (e: Exception) {
                 Log.w(TAG, "Silent Bluetooth warmup failed", e)
+            } finally {
+                if (onDone != null) {
+                    mainHandler.post { onDone.invoke() }
+                }
             }
         }.start()
     }
@@ -1258,13 +1831,14 @@ class HomeVoiceService : Service() {
 
         val audioText = if (useBluetoothAudio) "Manos libres Bluetooth" else "Samsung"
         val modeText = if (serviceMode == HomeVoiceConfig.SERVICE_MODE_AUTO) "Auto" else "Manual"
+        val engineText = if (usesV2Engine()) "2.0" else "Legacy"
         val listenText = if (voiceActive) "escuchando" else "en espera"
         val ambientText = ambientProfileToText(ambientProfile)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("HomeVoice activo")
-            .setContentText("$modeText · $listenText · $ambientText · Audio: $audioText")
+            .setContentText("$engineText · $modeText · $listenText · $ambientText · Audio: $audioText")
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)

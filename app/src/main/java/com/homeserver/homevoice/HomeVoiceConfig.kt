@@ -6,6 +6,9 @@ object HomeVoiceConfig {
     const val SERVICE_MODE_MANUAL = "manual"
     const val SERVICE_MODE_AUTO = "auto"
 
+    const val ENGINE_MODE_LEGACY = "legacy"
+    const val ENGINE_MODE_V2_EXPERIMENTAL = "v2_experimental"
+
     const val TTS_VOICE_FEMALE = "female"
     const val TTS_VOICE_MALE = "male"
     const val TTS_VOICE_CHILD = "child"
@@ -37,6 +40,12 @@ object HomeVoiceConfig {
     private const val KEY_WAKE_PHRASES = "wake_phrases"
     private const val KEY_MOVIE_WAKE_PHRASES = "movie_wake_phrases"
     private const val KEY_FOLLOW_UP_END_PHRASES = "follow_up_end_phrases"
+    private const val KEY_FUZZY_COMMAND_CORRECTION_ENABLED = "fuzzy_command_correction_enabled"
+    private const val KEY_FUZZY_COMMAND_THRESHOLD_PERCENT = "fuzzy_command_threshold_percent"
+    private const val KEY_FUZZY_COMMAND_PHRASES = "fuzzy_command_phrases"
+    private const val KEY_REMOTE_VOICE_PHRASES_JSON = "remote_voice_phrases_json"
+    private const val KEY_REMOTE_VOICE_PHRASES_VERSION = "remote_voice_phrases_version"
+    private const val KEY_REMOTE_VOICE_PHRASES_SYNC_MS = "remote_voice_phrases_sync_ms"
     private const val KEY_USE_BLUETOOTH_AUDIO = "use_bluetooth_audio"
     private const val KEY_GEMINI_API_KEY = "gemini_api_key"
     private const val KEY_GEMINI_MODEL = "gemini_model"
@@ -52,6 +61,8 @@ object HomeVoiceConfig {
     private const val KEY_AMBIENT_SAMPLE_INTERVAL_SECONDS = "ambient_sample_interval_seconds"
 
     private const val KEY_SERVICE_MODE = "service_mode"
+    private const val KEY_ENGINE_MODE = "engine_mode"
+    private const val KEY_REMOTE_VOICE_ENABLED = "remote_voice_enabled"
     private const val KEY_NIGHT_CONFIG_URL = "night_config_url"
     private const val KEY_NIGHT_POLL_SECONDS = "night_poll_seconds"
     private const val KEY_MAX_COMMAND_FAILURES = "max_command_failures"
@@ -66,6 +77,7 @@ object HomeVoiceConfig {
     private const val KEY_RETRY_PHONE_LISTEN_DELAY_MS = "retry_phone_listen_delay_ms"
     private const val KEY_RETRY_BLUETOOTH_LISTEN_DELAY_MS = "retry_bluetooth_listen_delay_ms"
     private const val KEY_FOLLOW_UP_WINDOW_MS = "follow_up_window_ms"
+    private const val KEY_POST_RESPONSE_LISTEN_DELAY_MS = "post_response_listen_delay_ms"
 
     fun saveServerUrl(context: Context, value: String) {
         prefs(context).edit().putString(KEY_SERVER_URL, value.trim()).apply()
@@ -95,6 +107,18 @@ object HomeVoiceConfig {
         prefs(context).edit().putString(KEY_FOLLOW_UP_END_PHRASES, value.trim()).apply()
     }
 
+    fun saveFuzzyCommandCorrectionEnabled(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_FUZZY_COMMAND_CORRECTION_ENABLED, value).apply()
+    }
+
+    fun saveFuzzyCommandThresholdPercent(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_FUZZY_COMMAND_THRESHOLD_PERCENT, value.coerceIn(60, 98)).apply()
+    }
+
+    fun saveFuzzyCommandPhrases(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_FUZZY_COMMAND_PHRASES, value.trim()).apply()
+    }
+
     fun saveUseBluetoothAudio(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_USE_BLUETOOTH_AUDIO, value).apply()
     }
@@ -102,6 +126,15 @@ object HomeVoiceConfig {
     fun saveServiceMode(context: Context, value: String) {
         val clean = if (value == SERVICE_MODE_AUTO) SERVICE_MODE_AUTO else SERVICE_MODE_MANUAL
         prefs(context).edit().putString(KEY_SERVICE_MODE, clean).apply()
+    }
+
+    fun saveEngineMode(context: Context, value: String) {
+        val clean = if (value == ENGINE_MODE_V2_EXPERIMENTAL) ENGINE_MODE_V2_EXPERIMENTAL else ENGINE_MODE_LEGACY
+        prefs(context).edit().putString(KEY_ENGINE_MODE, clean).apply()
+    }
+
+    fun saveRemoteVoiceEnabled(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_REMOTE_VOICE_ENABLED, value).apply()
     }
 
     fun saveNightConfigUrl(context: Context, value: String) {
@@ -125,7 +158,7 @@ object HomeVoiceConfig {
     }
 
     fun getDeviceName(context: Context): String {
-        return prefs(context).getString(KEY_DEVICE_NAME, "A32") ?: "A32"
+        return prefs(context).getString(KEY_DEVICE_NAME, "HomeVoice") ?: "HomeVoice"
     }
 
     fun getUseBluetoothAudio(context: Context): Boolean {
@@ -134,6 +167,15 @@ object HomeVoiceConfig {
 
     fun getServiceMode(context: Context): String {
         return prefs(context).getString(KEY_SERVICE_MODE, SERVICE_MODE_MANUAL) ?: SERVICE_MODE_MANUAL
+    }
+
+    fun getEngineMode(context: Context): String {
+        val saved = prefs(context).getString(KEY_ENGINE_MODE, ENGINE_MODE_LEGACY)
+        return if (saved == ENGINE_MODE_V2_EXPERIMENTAL) ENGINE_MODE_V2_EXPERIMENTAL else ENGINE_MODE_LEGACY
+    }
+
+    fun getRemoteVoiceEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_REMOTE_VOICE_ENABLED, true)
     }
 
     fun getNightConfigUrl(context: Context): String {
@@ -197,6 +239,47 @@ object HomeVoiceConfig {
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
+    }
+
+    fun getFuzzyCommandCorrectionEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_FUZZY_COMMAND_CORRECTION_ENABLED, true)
+    }
+
+    fun getFuzzyCommandThresholdPercent(context: Context): Int {
+        return prefs(context).getInt(KEY_FUZZY_COMMAND_THRESHOLD_PERCENT, 82).coerceIn(60, 98)
+    }
+
+    fun getFuzzyCommandPhrasesText(context: Context): String {
+        return prefs(context).getString(KEY_FUZZY_COMMAND_PHRASES, defaultFuzzyCommandPhrases())
+            ?: defaultFuzzyCommandPhrases()
+    }
+
+    fun getFuzzyCommandPhrasesList(context: Context): List<String> {
+        return getFuzzyCommandPhrasesText(context)
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
+    fun saveRemoteVoicePhrasesSnapshot(context: Context, jsonText: String, version: String = "") {
+        prefs(context).edit()
+            .putString(KEY_REMOTE_VOICE_PHRASES_JSON, jsonText)
+            .putString(KEY_REMOTE_VOICE_PHRASES_VERSION, version)
+            .putLong(KEY_REMOTE_VOICE_PHRASES_SYNC_MS, System.currentTimeMillis())
+            .apply()
+    }
+
+    fun getRemoteVoicePhrasesSnapshotJson(context: Context): String {
+        return prefs(context).getString(KEY_REMOTE_VOICE_PHRASES_JSON, "") ?: ""
+    }
+
+    fun getRemoteVoicePhrasesVersion(context: Context): String {
+        return prefs(context).getString(KEY_REMOTE_VOICE_PHRASES_VERSION, "") ?: ""
+    }
+
+    fun getRemoteVoicePhrasesLastSyncMs(context: Context): Long {
+        return prefs(context).getLong(KEY_REMOTE_VOICE_PHRASES_SYNC_MS, 0L)
     }
 
     private fun defaultWakePhrases(): String {
@@ -271,6 +354,23 @@ object HomeVoiceConfig {
             todo listo
             por ahora nada mas
             gracias por ahora
+        """.trimIndent()
+    }
+
+    private fun defaultFuzzyCommandPhrases(): String {
+        return """
+            enciende la luz
+            apaga la luz
+            enciende las luces
+            apaga las luces
+            enciende el aire
+            apaga el aire
+            sube la temperatura
+            baja la temperatura
+            enciende el ventilador
+            apaga el ventilador
+            enciende el enchufe
+            apaga el enchufe
         """.trimIndent()
     }
 
@@ -455,44 +555,52 @@ object HomeVoiceConfig {
         prefs(context).edit().putInt(KEY_FOLLOW_UP_WINDOW_MS, value.coerceIn(1000, 20000)).apply()
     }
 
+    fun savePostResponseListenDelayMs(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_POST_RESPONSE_LISTEN_DELAY_MS, value.coerceIn(0, 5000)).apply()
+    }
+
     fun getPhoneDimeListenDelayMs(context: Context): Int {
-        return prefs(context).getInt(KEY_PHONE_DIME_LISTEN_DELAY_MS, 850)
+        return prefs(context).getInt(KEY_PHONE_DIME_LISTEN_DELAY_MS, 100)
     }
 
     fun getBluetoothDimeSpeakDelayMs(context: Context): Int {
-        return prefs(context).getInt(KEY_BLUETOOTH_DIME_SPEAK_DELAY_MS, 700)
+        return prefs(context).getInt(KEY_BLUETOOTH_DIME_SPEAK_DELAY_MS, 250)
     }
 
     fun getBluetoothDimeListenDelayMs(context: Context): Int {
-        return prefs(context).getInt(KEY_BLUETOOTH_DIME_LISTEN_DELAY_MS, 2100)
+        return prefs(context).getInt(KEY_BLUETOOTH_DIME_LISTEN_DELAY_MS, 100)
     }
 
     fun getBluetoothSpeakDelayMs(context: Context): Int {
-        return prefs(context).getInt(KEY_BLUETOOTH_SPEAK_DELAY_MS, 900)
+        return prefs(context).getInt(KEY_BLUETOOTH_SPEAK_DELAY_MS, 250)
     }
 
     fun getBluetoothWarmupMs(context: Context): Int {
-        return prefs(context).getInt(KEY_BLUETOOTH_WARMUP_MS, 700)
+        return prefs(context).getInt(KEY_BLUETOOTH_WARMUP_MS, 350)
     }
 
     fun getCommandSilenceDelayMs(context: Context): Int {
-        return prefs(context).getInt(KEY_COMMAND_SILENCE_DELAY_MS, 2600)
+        return prefs(context).getInt(KEY_COMMAND_SILENCE_DELAY_MS, 1600)
     }
 
     fun getCommandMaxWaitMs(context: Context): Int {
-        return prefs(context).getInt(KEY_COMMAND_MAX_WAIT_MS, 12000)
+        return prefs(context).getInt(KEY_COMMAND_MAX_WAIT_MS, 7000)
     }
 
     fun getRetryPhoneListenDelayMs(context: Context): Int {
-        return prefs(context).getInt(KEY_RETRY_PHONE_LISTEN_DELAY_MS, 2100)
+        return prefs(context).getInt(KEY_RETRY_PHONE_LISTEN_DELAY_MS, 250)
     }
 
     fun getRetryBluetoothListenDelayMs(context: Context): Int {
-        return prefs(context).getInt(KEY_RETRY_BLUETOOTH_LISTEN_DELAY_MS, 3300)
+        return prefs(context).getInt(KEY_RETRY_BLUETOOTH_LISTEN_DELAY_MS, 250)
     }
 
     fun getFollowUpWindowMs(context: Context): Int {
-        return prefs(context).getInt(KEY_FOLLOW_UP_WINDOW_MS, 5000).coerceIn(1000, 20000)
+        return prefs(context).getInt(KEY_FOLLOW_UP_WINDOW_MS, 4000).coerceIn(1000, 20000)
+    }
+
+    fun getPostResponseListenDelayMs(context: Context): Int {
+        return prefs(context).getInt(KEY_POST_RESPONSE_LISTEN_DELAY_MS, 250).coerceIn(0, 5000)
     }
 
     private fun prefs(context: Context) =
