@@ -618,7 +618,8 @@ class HomeVoiceService : Service() {
     private fun sendCommandToServer(command: String) {
         val cleanUrl = HomeVoiceConfig.getServerUrl(this).trim()
         val cleanToken = HomeVoiceConfig.getToken(this).trim()
-        val cleanDeviceName = HomeVoiceConfig.getDeviceName(this).trim().ifBlank { "A32" }
+        val cleanDeviceName = HomeVoiceConfig.getDeviceName(this).trim()
+            .ifBlank { BuildConfig.DEFAULT_DEVICE_NAME.ifBlank { "HomeVoice-Android" } }
         val cleanCommand = command.trim()
 
         if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanCommand.isBlank()) {

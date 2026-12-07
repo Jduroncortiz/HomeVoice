@@ -1,6 +1,20 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+}
+
+val homeVoiceProps = Properties().apply {
+    val propsFile = rootProject.file("homevoice.properties")
+    if (propsFile.isFile) {
+        propsFile.inputStream().use { load(it) }
+    }
+}
+
+fun propOrEnv(key: String, fallback: String): String {
+    val raw = (homeVoiceProps.getProperty(key) ?: System.getenv(key) ?: fallback).trim()
+    return raw.replace("\\", "\\\\").replace("\"", "\\\"")
 }
 
 android {
@@ -19,6 +33,27 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField(
+            "String",
+            "DEFAULT_SERVER_URL",
+            "\"${propOrEnv("HOMEVOICE_DEFAULT_SERVER_URL", "")}\""
+        )
+        buildConfigField(
+            "String",
+            "DEFAULT_NIGHT_CONFIG_URL",
+            "\"${propOrEnv("HOMEVOICE_DEFAULT_NIGHT_CONFIG_URL", "")}\""
+        )
+        buildConfigField(
+            "String",
+            "DEFAULT_DEVICE_NAME",
+            "\"${propOrEnv("HOMEVOICE_DEFAULT_DEVICE_NAME", "HomeVoice-Android")}\""
+        )
+        buildConfigField(
+            "String",
+            "DEFAULT_HOME_LOCATION",
+            "\"${propOrEnv("HOMEVOICE_DEFAULT_HOME_LOCATION", "")}\""
+        )
     }
 
     buildTypes {
@@ -34,6 +69,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

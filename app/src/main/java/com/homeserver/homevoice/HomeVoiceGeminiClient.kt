@@ -38,8 +38,10 @@ object HomeVoiceGeminiClient {
                 """.trimIndent()
             )
 
-            append("\n\nUbicación por defecto del usuario: ")
-            append(defaultLocation.ifBlank { "Leuven, Belgium" })
+            if (defaultLocation.isNotBlank()) {
+                append("\n\nUbicación por defecto del usuario: ")
+                append(defaultLocation.trim())
+            }
 
             append("\n\nPregunta del usuario:\n")
             append(cleanQuestion)

@@ -97,7 +97,8 @@ object HomeVoiceConfig {
     }
 
     fun getServerUrl(context: Context): String {
-        return prefs(context).getString(KEY_SERVER_URL, "http://server.home") ?: "http://server.home"
+        return prefs(context).getString(KEY_SERVER_URL, BuildConfig.DEFAULT_SERVER_URL)
+            ?: BuildConfig.DEFAULT_SERVER_URL
     }
 
     fun getToken(context: Context): String {
@@ -105,7 +106,8 @@ object HomeVoiceConfig {
     }
 
     fun getDeviceName(context: Context): String {
-        return prefs(context).getString(KEY_DEVICE_NAME, "A32") ?: "A32"
+        return prefs(context).getString(KEY_DEVICE_NAME, BuildConfig.DEFAULT_DEVICE_NAME)
+            ?: BuildConfig.DEFAULT_DEVICE_NAME
     }
 
     fun getUseBluetoothAudio(context: Context): Boolean {
@@ -117,8 +119,8 @@ object HomeVoiceConfig {
     }
 
     fun getNightConfigUrl(context: Context): String {
-        return prefs(context).getString(KEY_NIGHT_CONFIG_URL, "http://server.home/homestatus-config.json")
-            ?: "http://server.home/homestatus-config.json"
+        return prefs(context).getString(KEY_NIGHT_CONFIG_URL, BuildConfig.DEFAULT_NIGHT_CONFIG_URL)
+            ?: BuildConfig.DEFAULT_NIGHT_CONFIG_URL
     }
 
     fun getNightPollSeconds(context: Context): Int {
@@ -253,7 +255,8 @@ object HomeVoiceConfig {
     }
 
     fun getHomeLocation(context: Context): String {
-        return prefs(context).getString(KEY_HOME_LOCATION, "Leuven, Belgium") ?: "Leuven, Belgium"
+        return prefs(context).getString(KEY_HOME_LOCATION, BuildConfig.DEFAULT_HOME_LOCATION)
+            ?: BuildConfig.DEFAULT_HOME_LOCATION
     }
 
     fun saveTtsVoiceStyle(context: Context, value: String) {
