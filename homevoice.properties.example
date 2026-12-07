@@ -1,0 +1,8 @@
+# Copy this file to `homevoice.properties` (git-ignored) to pre-populate local
+# compile-time defaults via Gradle BuildConfig without committing endpoints or devices.
+# All values can also be configured or overridden at runtime in the HomeVoice UI.
+
+HOMEVOICE_DEFAULT_SERVER_URL=http://homeserver.local
+HOMEVOICE_DEFAULT_NIGHT_CONFIG_URL=http://homeserver.local/homestatus-config.json
+HOMEVOICE_DEFAULT_DEVICE_NAME=AndroidVoiceNode
+HOMEVOICE_DEFAULT_HOME_LOCATION=
