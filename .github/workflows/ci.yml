@@ -15,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21 (required by Gradle 9.4.1 / AGP 9.2.1 daemon toolchain) & JDK 17
+      - name: Set up JDK 21 (Gradle 9.4.1 / AGP 9.2.1 daemon) & JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
@@ -23,11 +23,12 @@ jobs:
             17
             21
 
-      - name: Set up Android SDK & accept licenses
-        uses: android-actions/setup-android@v3
-
-      - name: Accept all Android SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null || true
+      - name: Accept preinstalled Android SDK licenses
+        run: |
+          SDK_MANAGER=$(find "$ANDROID_HOME" -name sdkmanager -type f | head -n 1)
+          if [ -n "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --licenses > /dev/null || true
+          fi
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
