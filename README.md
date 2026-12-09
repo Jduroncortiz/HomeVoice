@@ -1,11 +1,12 @@
 # HomeVoice — Offline Wake-Word Android Voice Client for HomeServer
 
+[![Android Build](https://github.com/Jduroncortiz/HomeVoice/actions/workflows/ci.yml/badge.svg)](https://github.com/Jduroncortiz/HomeVoice/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF.svg)](app/src/main/java/com/homeserver/homevoice/)
 [![Android SDK 26+](https://img.shields.io/badge/Android-API%2026%2B%20(Oreo%2B)-3DDC84.svg)](app/build.gradle.kts)
 [![Offline STT: Vosk](https://img.shields.io/badge/Wake%20Word-Offline%20Vosk-0ea5e9.svg)](https://alphacephei.com/vosk/)
 
-**HomeVoice** is an always-ready Android companion voice assistant engineered for **[HomeServer](https://github.com/Jduroncortiz/HomeServer)**. Built with **Kotlin**, **Jetpack Compose (Material 3)**, and an Android **Foreground Microphone Service**, it performs **100% offline wake-word and smart-home grammar recognition** on-device via **Vosk**—dispatching domestic control intents over your local LAN while supporting Bluetooth SCO room speakerphones, automatic night-mode microphone scheduling, and optional grounded Q&A fallback.
+**HomeVoice** is an always-ready Android companion voice assistant engineered for **[HomeServer (`homeserver-platform`)](https://github.com/Jduroncortiz/homeserver-platform)**. Built with **Kotlin**, **Jetpack Compose (Material 3)**, and an Android **Foreground Microphone Service**, it performs **100% offline wake-word and smart-home grammar recognition** on-device via **Vosk**—dispatching domestic control intents over your local LAN while supporting Bluetooth SCO room speakerphones, automatic night-mode microphone scheduling, and optional grounded Q&A fallback.
 
 ![HomeVoice Jetpack Compose UI Overview](docs/images/homevoice-ui-overview.svg)
 
