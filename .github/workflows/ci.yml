@@ -3,8 +3,12 @@ name: Android Build
 on:
   push:
     branches: [main-clean]
+    tags: ["v*"]
   pull_request:
     branches: [main-clean]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -41,3 +45,19 @@ jobs:
         with:
           name: homevoice-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+
+      - name: Attach Debug APK to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p /tmp/release-apk
+          cp app/build/outputs/apk/debug/app-debug.apk "/tmp/release-apk/HomeVoice-${TAG}-debug.apk"
+          for i in 1 2 3 4 5; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" /tmp/release-apk/*.apk --clobber
+              break
+            fi
+            sleep 3
+          done
